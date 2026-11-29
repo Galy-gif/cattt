@@ -56,6 +56,11 @@ final class PairTrustDelegate: NSObject, URLSessionDelegate, URLSessionTaskDeleg
     }
 }
 
+enum PairTarget: Equatable {
+    case v1(URL)
+    case v2(URL)
+}
+
 enum PairTransport {
     private static let lock = NSLock()
     private static var sessions: [String: URLSession] = [:]
@@ -87,6 +92,24 @@ enum PairTransport {
             let url = placeholder.url(host: host)
             var request = URLRequest(url: url.appending(path: "healthz")); request.timeoutInterval = 4
             if let (_, response) = try? await session.data(for: request), (response as? HTTPURLResponse)?.statusCode == 200 { return url }
+        }
+        throw PairingError.unavailable
+    }
+    static func resolveManual(hosts: [String], port: Int, fingerprint: String, session: URLSession? = nil) async throws -> PairTarget {
+        let activeSession = session ?? Self.session(fingerprint: fingerprint)
+        let placeholder = PairedHost(hosts: hosts, port: port, fingerprint: fingerprint, deviceID: "", deviceToken: "", accountID: "")
+        for host in hosts {
+            try Task.checkCancellation()
+            let url = placeholder.url(host: host)
+            var v2Request = URLRequest(url: url.appending(path: "v2/healthz"))
+            v2Request.timeoutInterval = 4
+            guard let (_, v2Response) = try? await activeSession.data(for: v2Request),
+                  let v2HTTP = v2Response as? HTTPURLResponse else { continue }
+            if v2HTTP.statusCode == 200 { return .v2(url) }
+            var v1Request = URLRequest(url: url.appending(path: "healthz"))
+            v1Request.timeoutInterval = 4
+            if let (_, v1Response) = try? await activeSession.data(for: v1Request),
+               (v1Response as? HTTPURLResponse)?.statusCode == 200 { return .v1(url) }
         }
         throw PairingError.unavailable
     }

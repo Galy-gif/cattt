@@ -34,10 +34,15 @@ struct PairInvitation: Equatable {
     enum Kind: String { case device = "pair", family = "invite" }
     var version: Int = 1
     var kind: Kind = .device
+    var detectsVersion: Bool = false
     let hosts: [String]
     let port: Int
     let code: String
     let fingerprint: String
+
+    static func manual(host: String, port: Int, code: String, fingerprint: String) -> PairInvitation {
+        PairInvitation(version: 2, kind: .device, detectsVersion: true, hosts: [host], port: port, code: code, fingerprint: fingerprint)
+    }
 
     static func normalizedCode(_ raw: String) -> String? {
         let code = raw.replacingOccurrences(of: "-", with: "").uppercased()

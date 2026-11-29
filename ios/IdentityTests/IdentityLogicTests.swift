@@ -19,7 +19,9 @@ import Foundation
   let fp = String(repeating:"0123456789abcdef",count:4)
   let link = "maomao://pair?v=1&h=192.168.1.2,home.local&p=8788&c=abcd-1234&fp=" + fp
   let invitation = PairInvitation.parse(URL(string:link)!)!
-  check(invitation.hosts == ["192.168.1.2","home.local"] && invitation.port == 8788 && invitation.code == "ABCD1234")
+  check(invitation.hosts == ["192.168.1.2","home.local"] && invitation.port == 8788 && invitation.code == "ABCD1234" && !invitation.detectsVersion)
+  let manual = PairInvitation.manual(host:"192.168.1.2",port:18789,code:"ABCD1234",fingerprint:fp)
+  check(manual.version == 2 && manual.kind == .device && manual.detectsVersion && manual.hosts == ["192.168.1.2"] && manual.port == 18789 && manual.code == "ABCD1234" && manual.fingerprint == fp)
   check(PairInvitation.parse(URL(string:link.replacingOccurrences(of:"v=1",with:"v=2"))!) == nil)
   check(PairInvitation.parse(URL(string:link + "&v=1")!) == nil)
   check(PairInvitation.parse(URL(string:link.replacingOccurrences(of:"p=8788",with:"p=0"))!) == nil)

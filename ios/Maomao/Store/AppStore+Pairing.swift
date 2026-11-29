@@ -56,15 +56,32 @@ extension AppStore {
         defer { pairingBusy = false }
         do {
             let previous = v2Chat?.connection
-            if invitation.version == 2 {
-                let client = try await V2Connection.select(hosts: invitation.hosts, port: invitation.port, fingerprint: invitation.fingerprint)
+            let v2Client: V2Client?
+            let v1URL: URL?
+            if invitation.detectsVersion {
+                switch try await PairTransport.resolveManual(hosts: invitation.hosts, port: invitation.port, fingerprint: invitation.fingerprint) {
+                case .v2(let url):
+                    v2Client = V2Client(baseURL: url, token: "", session: PairTransport.session(fingerprint: invitation.fingerprint))
+                    v1URL = nil
+                case .v1(let url):
+                    v2Client = nil
+                    v1URL = url
+                }
+            } else if invitation.version == 2 {
+                v2Client = try await V2Connection.select(hosts: invitation.hosts, port: invitation.port, fingerprint: invitation.fingerprint)
+                v1URL = nil
+            } else {
+                v2Client = nil
+                v1URL = try await PairTransport.select(hosts: invitation.hosts, port: invitation.port, fingerprint: invitation.fingerprint)
+            }
+            if let client = v2Client {
                 let result = try await client.pair(code: invitation.code, deviceName: UIDevice.current.name)
                 let connection = V2Connection(hosts: invitation.hosts, port: invitation.port, fingerprint: invitation.fingerprint, identity: result)
                 try saveV2Pairing(connection, replacing: previous)
                 activateV2Pairing(connection, screen: .chat)
                 return
             }
-            let url = try await PairTransport.select(hosts: invitation.hosts, port: invitation.port, fingerprint: invitation.fingerprint)
+            guard let url = v1URL else { throw PairingError.unavailable }
             let pending = PairedHost(hosts: invitation.hosts, port: invitation.port, fingerprint: invitation.fingerprint,
                                      deviceID: "", deviceToken: "", accountID: "")
             let client = APIClient(config: BackendConfig(mode: .paired, baseURL: url, token: "", pairedHost: pending))

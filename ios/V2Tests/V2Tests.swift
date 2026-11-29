@@ -211,11 +211,60 @@ final class V2Tests: XCTestCase {
         let pin = String(repeating: "a", count: 64)
         for version in [1, 2] {
             let url = URL(string: "maomao://pair?v=\(version)&h=localhost,127.0.0.1&p=8789&c=ABCD-EFGH&fp=\(pin)")!
-            XCTAssertEqual(PairInvitation.parse(url, versions: [1, 2])?.version, version)
-            XCTAssertEqual(PairInvitation.parse(url, versions: [1, 2])?.code, "ABCDEFGH")
+            let parsed = PairInvitation.parse(url, versions: [1, 2])
+            XCTAssertEqual(parsed?.version, version)
+            XCTAssertEqual(parsed?.code, "ABCDEFGH")
+            XCTAssertEqual(parsed?.detectsVersion, false)
         }
+        let manual = PairInvitation.manual(host: "localhost", port: 18789, code: "ABCDEFGH", fingerprint: pin)
+        XCTAssertEqual(manual.version, 2)
+        XCTAssertEqual(manual.kind, .device)
+        XCTAssertTrue(manual.detectsVersion)
+        XCTAssertEqual(manual.hosts, ["localhost"])
+        XCTAssertEqual(manual.port, 18789)
         XCTAssertNil(PairInvitation.parse(URL(string: "maomao://pair?v=3")!))
         XCTAssertNil(PairInvitation.parse(URL(string: "maomao://pair?v=2&v=2")!))
+    }
+    func testManualProtocolResolutionPrefersV2FallsBackToV1AndSkipsUnreachableHost() async throws {
+        let pin = String(repeating: "a", count: 64)
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [ManualPairProbeProtocol.self]
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel(); ManualPairProbeProtocol.reset() }
+
+        // 1. v2 BunHost answers 200 on /v2/healthz without touching /healthz
+        ManualPairProbeProtocol.reset()
+        ManualPairProbeProtocol.handler = { request in
+            if request.url?.path == "/v2/healthz" { return .status(200) }
+            return .status(404)
+        }
+        let v2Target = try await PairTransport.resolveManual(hosts: ["localhost"], port: 18789, fingerprint: pin, session: session)
+        XCTAssertEqual(v2Target, .v2(URL(string: "https://localhost:18789")!))
+        XCTAssertEqual(ManualPairProbeProtocol.requestedPaths, ["/v2/healthz"])
+
+        // 2. Legacy v1 host returns 404 on /v2/healthz and 200 on /healthz
+        ManualPairProbeProtocol.reset()
+        ManualPairProbeProtocol.handler = { request in
+            switch request.url?.path {
+            case "/v2/healthz": return .status(404)
+            case "/healthz": return .status(200)
+            default: return .status(404)
+            }
+        }
+        let v1Target = try await PairTransport.resolveManual(hosts: ["localhost"], port: 8788, fingerprint: pin, session: session)
+        XCTAssertEqual(v1Target, .v1(URL(string: "https://localhost:8788")!))
+        XCTAssertEqual(ManualPairProbeProtocol.requestedPaths, ["/v2/healthz", "/healthz"])
+
+        // 3. Transport/TLS failure skips /healthz on that unreachable host and throws unavailable
+        ManualPairProbeProtocol.reset()
+        ManualPairProbeProtocol.handler = { _ in .error(URLError(.cannotConnectToHost)) }
+        do {
+            _ = try await PairTransport.resolveManual(hosts: ["localhost"], port: 18789, fingerprint: pin, session: session)
+            XCTFail("Expected unavailable error")
+        } catch let error as PairingError {
+            XCTAssertEqual(error, .unavailable)
+        }
+        XCTAssertEqual(ManualPairProbeProtocol.requestedPaths, ["/v2/healthz"])
     }
     @MainActor func testOutboxRetriesKeepKeyAcrossRestart() throws {
         let suite = "V2Tests." + UUID().uuidString
@@ -236,4 +285,36 @@ final class V2Tests: XCTestCase {
         try restarted.acknowledge(first.id)
         XCTAssertEqual(V2Outbox(identity: identity, directory: directory, defaults: defaults).entries, [legacy])
     }
+}
+
+private final class ManualPairProbeProtocol: URLProtocol {
+    enum Outcome { case status(Int), error(Error) }
+    private static let lock = NSLock()
+    nonisolated(unsafe) static var handler: ((URLRequest) -> Outcome)?
+    nonisolated(unsafe) static var requestedPaths: [String] = []
+
+    static func reset() {
+        lock.lock(); defer { lock.unlock() }
+        handler = nil
+        requestedPaths = []
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        Self.lock.lock()
+        Self.requestedPaths.append(request.url?.path ?? "")
+        let outcome = Self.handler?(request) ?? .status(404)
+        Self.lock.unlock()
+        switch outcome {
+        case .status(let code):
+            let response = HTTPURLResponse(url: request.url!, statusCode: code, httpVersion: nil, headerFields: nil)!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: Data("{\"ok\":true}".utf8))
+            client?.urlProtocolDidFinishLoading(self)
+        case .error(let error):
+            client?.urlProtocol(self, didFailWithError: error)
+        }
+    }
+    override func stopLoading() {}
 }

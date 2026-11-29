@@ -42,7 +42,7 @@ struct PairingView: View {
                     } else {
                         Text("与电脑连接同一个局域网。可用相机扫描电脑上的二维码，或在这里填写地址与配对码。").font(Typo.sans(14)).foregroundStyle(Palette.ink2)
                         VStack(alignment: .leading, spacing: 12) {
-                            TextField("电脑地址，如 192.168.1.8:8788", text: $address)
+                            TextField("电脑地址，如 192.168.1.8:18789", text: $address)
                                 .textContentType(.URL).keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
                                 .accessibilityIdentifier("pairingAddress")
                             Divider()
@@ -126,7 +126,7 @@ struct PairingView: View {
             defer { probing = false }
             do {
                 let fingerprint = try await PairTransport.probe(host: target.host, port: target.port)
-                manualInvitation = PairInvitation(hosts: [target.host], port: target.port, code: normalized, fingerprint: fingerprint)
+                manualInvitation = PairInvitation.manual(host: target.host, port: target.port, code: normalized, fingerprint: fingerprint)
             } catch { self.error = error.localizedDescription }
         }
     }
