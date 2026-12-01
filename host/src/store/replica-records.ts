@@ -24,6 +24,8 @@ import { relayGrants } from "./schema/relay.ts";
 
 import { conversationInHousehold, hostInHousehold, household, memberInHousehold } from "./replica-scope.ts";
 import { ticketReplicaAdapters } from "./ticket-replica-records.ts";
+import { visibilityRevocationReplica } from "./visibility.ts";
+import { connectorSignalReplica } from "./connector-signal-replica.ts";
 
 const name = z.string().min(1);
 
@@ -149,6 +151,7 @@ const messageReplica = defineReplicationAdapter("message", z.strictObject({
   clientMessageId: z.string().min(1).max(100).nullable(),
   replyToMessageId: businessId.nullable(),
   publicationEpoch: z.int().positive().nullable().default(null),
+  visibility: z.enum(["private", "shared"]).default("shared"),
   knowledgeEvidence: replyEvidenceListSchema.default([]),
   historyContextBlocked: z.literal(true).optional(),
 }), {
@@ -158,7 +161,9 @@ const messageReplica = defineReplicationAdapter("message", z.strictObject({
   },
   snapshotRows: (tx, source, limit) => tx.select({ row: messages }).from(messages)
     .innerJoin(conversations, eq(messages.conversationId, conversations.id)).where(and(
-      eq(conversations.householdId, source.householdId), eq(messages.originHostId, source.sourceHostId),
+      eq(conversations.householdId, source.householdId),
+      eq(messages.originHostId, source.sourceHostId),
+      eq(messages.visibility, "shared"),
     )).orderBy(sql`"messages".rowid`).limit(limit).all().map(({ row }) => projectMessageReplica(tx, row)),
   write: (tx, { knowledgeEvidence, ...row }) => {
     // Preserve a local turn link if the same business row already exists here.
@@ -214,7 +219,7 @@ const messageReplica = defineReplicationAdapter("message", z.strictObject({
     }
   },
   identity: (row) => [row.conversationId, row.authorMemberId, row.modality, row.clientMessageId, row.replyToMessageId, row.publicationEpoch],
-  fact: (row) => [row.text, row.status, row.hlc, row.rev, row.updatedAt, row.historyContextBlocked ?? false],
+  fact: (row) => [row.text, row.status, row.hlc, row.rev, row.updatedAt, row.historyContextBlocked ?? false, row.visibility],
   equalRevisionOrder: (next, current) => Number(next.knowledgeEvidence.length > 0) - Number(current.knowledgeEvidence.length > 0),
 });
 
@@ -416,6 +421,8 @@ export const replicaAdapters = {
   ...ticketReplicaAdapters,
   ...worldReplicas,
   cat_fact: catFactReplica,
+  visibility_revocation: visibilityRevocationReplica,
+  connector_signal: connectorSignalReplica,
 };
 
 export type NativeReplicaRecord = ReturnType<(typeof replicaAdapters)[keyof typeof replicaAdapters]["decode"]>;

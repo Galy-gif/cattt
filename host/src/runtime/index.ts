@@ -20,6 +20,8 @@ import type { GroupPublicationAuthority, PublicationPushAdapter } from "../route
 import type { TicketWorkerContext } from "../ticket-workers/types.ts";
 import type { AskOutcomeRule } from "../inference/rules.ts";
 import type { RelayService } from "../relay/index.ts";
+import type { BridgeService } from "../bridge/index.ts";
+import type { ConnectorService } from "../connectors/service.ts";
 import type { ModelConfig } from "../llm/config.ts";
 import { HostModelRuntime } from "./model.ts";
 import type { DailyDiaryModel } from "../soul/diary-writer.ts";
@@ -30,6 +32,8 @@ export interface HostEvents {
   "jobs:wake": { queue: string };
   "inference:wake": { sourceMessageId: string };
   "relay:wake": { id: string };
+  "bridge:wake": { sourceMessageId?: string; proposalId?: string };
+  "connectors:wake": { accountId?: string };
   "worker:report": { reportId: string };
   "chat:event": { streamId: string; seq: number };
   "turn:wake": { turnId: string };
@@ -57,6 +61,9 @@ export interface HostConfig {
   apns?: import("../push/config.ts").ApnsConfig;
   publicationPush?: PublicationPushAdapter;
   relay?: RelayService;
+  bridge?: BridgeService;
+  connectors?: ConnectorService;
+  byokMasterKey?: string;
   localVision?: LocalVisionConfig;
   accessPaused?: () => boolean;
   beforeBusiness?: () => Promise<void>;

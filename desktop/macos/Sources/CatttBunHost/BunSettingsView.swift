@@ -14,6 +14,8 @@ struct BunSettingsView: View {
     @State private var actionError: String?
     @State private var copied: String?
     @State private var clearCopiedTask: Task<Void, Never>?
+    @State private var pairingCode = ""
+    @State private var diagnostics = false
 
     private enum Tab { case mac, household }
 
@@ -42,7 +44,6 @@ struct BunSettingsView: View {
             }
         }
         .frame(minWidth: 620, minHeight: 480)
-        .task(id: model.hostState) { await model.poll() }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.json]) { result in
             do {
                 let url = try result.get()
@@ -89,7 +90,61 @@ struct BunSettingsView: View {
     @ViewBuilder
     private func macSettings(_ snapshot: BunSettingsModel.Snapshot) -> some View {
         let local = snapshot.identity.descriptor
-        Section("这台 Mac") {
+        Section("配对另一台 Mac") {
+            if snapshot.family.isCreator && !snapshot.family.members.isEmpty {
+                Text("让另一台 Mac 连接同一局域网，在它的「Mac 同步」输入匹配码。连上的 Mac 会保存这个家庭的共享记录。")
+                    .foregroundStyle(.secondary)
+                if let offer = model.pairingOffer {
+                    TimelineView(.periodic(from: .now, by: 1)) { timeline in
+                        if timeline.date.timeIntervalSince1970 * 1000 < Double(offer.expiresAt) {
+                            LabeledContent("八位匹配码", value: offer.code).monospaced().textSelection(.enabled)
+                            Text(model.pairingDiscovery.publicationFailed
+                                 ? "自动发现暂不可用，请检查本地网络权限后重新生成匹配码。"
+                                 : "匹配码只能使用一次。菜单栏宿主运行期间可关闭此窗口。")
+                                .foregroundStyle(.secondary)
+                            Text("剩余 \(max(0, Int(Double(offer.expiresAt) / 1000 - timeline.date.timeIntervalSince1970))) 秒")
+                                .font(.caption).foregroundStyle(.secondary)
+                            Button("复制匹配码") { copyText(offer.code); showCopied("已复制匹配码") }
+                            if let copied { Text(copied).font(.caption).foregroundStyle(.secondary) }
+                            Button("取消匹配码") { stopOffering() }
+                        } else {
+                            Text("匹配码已过期").foregroundStyle(.secondary)
+                            Button("重新生成") { startOffering() }.disabled(model.busy)
+                        }
+                    }
+                } else {
+                    Button("生成匹配码") { startOffering() }.disabled(model.busy)
+                }
+            } else if snapshot.family.isCreator {
+                TextField("八位匹配码", text: $pairingCode)
+                    .monospaced()
+                    .onSubmit { if codeIsValid && model.pairingProgress == nil { connectWithCode() } }
+                Button("连接") { connectWithCode() }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!codeIsValid || model.busy || model.pairingProgress != nil)
+            }
+            if let pairingProgress = model.pairingProgress {
+                ProgressView(pairingProgress).controlSize(.small)
+                if pairingProgress == "正在寻找另一台 Mac" {
+                    Button("取消寻找") { model.cancelPairing() }
+                }
+            } else if !snapshot.family.isCreator {
+                if snapshot.waitingForFamily {
+                    Text("两台 Mac 已连接，正在同步家庭。")
+                } else {
+                    Text("已加入「\(snapshot.family.household.name)」")
+                    Button("去生成家庭邀请") { tab = .household }
+                }
+            }
+            if let message = actionError ?? model.pairingError ?? model.loadError {
+                Label(message, systemImage: "exclamationmark.circle").foregroundStyle(.red).textSelection(.enabled)
+            }
+        }
+        Section("其他 Mac") {
+            ForEach(snapshot.peers) { peer in peerRow(peer) }
+            if snapshot.peers.isEmpty { Text("还没有连接其他 Mac").foregroundStyle(.secondary) }
+        }
+        DisclosureGroup("配对诊断", isExpanded: $diagnostics) {
             LabeledContent("家庭", value: snapshot.family.household.name)
             LabeledContent("同步地址", value: "\(local.address.host):\(local.address.port)")
                 .textSelection(.enabled)
@@ -119,8 +174,6 @@ struct BunSettingsView: View {
                 if let copied { Text(copied).font(.caption).foregroundStyle(.secondary) }
             }
             .disabled(model.loadError != nil || model.busy)
-        }
-        Section("其他 Mac") {
             HStack {
                 Button("导入文件…") { importing = true }
                 Button("从剪贴板导入…") {
@@ -135,36 +188,39 @@ struct BunSettingsView: View {
                 }
             }
             .disabled(model.loadError != nil || model.busy)
-            if let message = actionError ?? model.loadError {
-                Label(message, systemImage: "exclamationmark.circle")
-                    .foregroundStyle(.red).textSelection(.enabled)
-            }
-            if snapshot.peers.isEmpty {
-                Text("首次结对时，在已有家庭的 Mac 上批准，再到空白 Mac 上连接并加入。")
-                    .foregroundStyle(.secondary)
-            }
-            ForEach(snapshot.peers) { peer in
-                peerRow(peer)
-            }
         }
+    }
+
+    private var codeIsValid: Bool {
+        pairingCode.uppercased().filter { !$0.isWhitespace && $0 != "-" }
+            .range(of: #"^[0-9A-HJKMNP-TV-Z]{8}$"#, options: .regularExpression) != nil
+    }
+
+    private func startOffering() {
+        actionError = nil
+        Task {
+            do { try await model.startOffering() }
+            catch { actionError = error.localizedDescription }
+        }
+    }
+
+    private func stopOffering() { model.stopOffering() }
+
+    private func connectWithCode() {
+        actionError = nil
+        model.connectWithCode(pairingCode.uppercased().filter { !$0.isWhitespace && $0 != "-" })
+        pairingCode = ""
     }
 
     private func peerRow(_ peer: BunPeer) -> some View {
         VStack(alignment: .leading, spacing: 9) {
             HStack(alignment: .firstTextBaseline) {
-                Text("\(peer.address.host):\(peer.address.port)").font(.headline)
+                Text(peer.displayName ?? "另一台 Mac").font(.headline)
                 Spacer()
                 Text(peer.sync.status.title).foregroundStyle(.secondary)
             }
             if let advice = peer.sync.status.recovery {
                 Text(advice).font(.callout).foregroundStyle(.secondary)
-            }
-            if let cursor = peer.sync.cursor {
-                LabeledContent("已提交水位", value: "序号 \(cursor.sequence)")
-                Text("世代 \(cursor.generation)")
-                    .font(.system(.caption, design: .monospaced)).textSelection(.enabled)
-            } else {
-                Text("尚无已提交水位").font(.callout).foregroundStyle(.secondary)
             }
             if let latest = peer.sync.lastSuccessAt {
                 Text("本次运行最后同步 \(displayTime(latest))").font(.caption).foregroundStyle(.secondary)
@@ -172,6 +228,15 @@ struct BunSettingsView: View {
                 Text("最近尝试 \(displayTime(attempted))").font(.caption).foregroundStyle(.secondary)
             }
             DisclosureGroup("结对详情") {
+                Text("\(peer.address.host):\(peer.address.port)").textSelection(.enabled)
+            if let cursor = peer.sync.cursor {
+                LabeledContent("已提交水位", value: "序号 \(cursor.sequence)")
+                Text("世代 \(cursor.generation)")
+                    .font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+            } else {
+                Text("尚无已提交水位").font(.callout).foregroundStyle(.secondary)
+            }
+
                 VStack(alignment: .leading, spacing: 8) {
                     Text(peer.id).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
                     FingerprintLine(label: "对端指纹", value: peer.fingerprint)

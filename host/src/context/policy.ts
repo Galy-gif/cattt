@@ -29,7 +29,7 @@ export function assessKnowledgeUse(
   const { avoids } = readKnowledgePolicy(db, householdId, audienceMemberIds);
   const evidenceTexts: string[] = [];
   for (const item of evidence) {
-    const value = readKnowledgeEvidenceText(db, householdId, item);
+    const value = readKnowledgeEvidenceText(db, householdId, item, audienceMemberIds);
     if (value === undefined) { return "source_unavailable"; }
     evidenceTexts.push(value);
   }

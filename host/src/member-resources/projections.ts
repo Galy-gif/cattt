@@ -26,8 +26,13 @@ function sourceDto(db: Reader, actor: Actor, source: KnowledgeSource, conversati
 }
 
 export function canViewMemory(actor: Actor, row: Memory) {
-  return row.householdId === actor.householdId
-    && (row.subjectMemberId === null || row.subjectMemberId === actor.memberId);
+  if (row.householdId !== actor.householdId) {
+    return false;
+  }
+  if (row.visibility === "private" && row.sourceMemberId !== actor.memberId) {
+    return false;
+  }
+  return row.subjectMemberId === null || row.subjectMemberId === actor.memberId;
 }
 
 /** 调用方先使用仓储筛选可用行，墓碑只投影标识和版本。 */
@@ -45,6 +50,8 @@ export function projectMemory(db: Reader, actor: Actor, row: Memory) {
     subject_member_id: row.subjectMemberId,
     predicate: row.predicate,
     value: row.value,
+    visibility: row.visibility,
+    sharing_tier: row.sharingTier,
     source: sourceDto(db, actor, row, readKnowledgeSource(db, row)?.conversationId),
     can_edit: canManageMemory(actor, row),
     updated_at: row.updatedAt,
@@ -73,6 +80,9 @@ export function projectDiaryEntry(db: Reader, actor: Actor, row: DiaryEntry) {
   if (row.householdId !== actor.householdId) {
     return undefined;
   }
+  if (row.visibility === "private" && row.ownerMemberId !== actor.memberId) {
+    return undefined;
+  }
   const version = resourceRevision(row);
   if (row.deletedAt !== null) {
     return { ...version, deleted_at: row.deletedAt };
@@ -90,6 +100,7 @@ export function projectDiaryEntry(db: Reader, actor: Actor, row: DiaryEntry) {
     local_day: row.localDay,
     time_zone: row.timeZone,
     cat_allowed: row.catAllowed,
+    visibility: row.visibility,
     cat_readable: row.catAllowed && (source === undefined || message !== undefined),
     source: source ? sourceDto(db, actor, source, message?.conversationId) : null,
     can_edit: row.ownerMemberId === actor.memberId,

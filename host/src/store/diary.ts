@@ -14,6 +14,8 @@ import { appendNativeChange } from "./replication.ts";
 import type { ReplicationTx } from "./replication-adapter.ts";
 import { diaryEntries } from "./schema/diary.ts";
 import { households, members } from "./schema/identity.ts";
+import { isVisibleToAudience } from "./visibility.ts";
+import type { Visibility } from "./visibility.ts";
 
 export type DiaryEntry = typeof diaryEntries.$inferSelect;
 
@@ -26,6 +28,7 @@ export interface DiaryInput {
   localDay: string;
   timeZone: string;
   catAllowed?: boolean;
+  visibility?: Visibility;
   source?: KnowledgeSource;
 }
 
@@ -37,6 +40,7 @@ export interface DiaryFilter {
   sourceMemberId?: string;
   sourceMessageId?: string;
   sourceRevision?: number;
+  audienceMemberIds?: readonly string[];
 }
 
 function requireText(text: string) {
@@ -71,7 +75,7 @@ function allowedSource(db: Reader) {
 }
 
 function appendDiary(tx: ReplicationTx, row: DiaryEntry | undefined) {
-  if (row) {
+  if (row && row.visibility === "shared") {
     appendNativeChange(tx, row.originHostId, row.householdId, replicaAdapters.diary_entry, row);
   }
   return row;
@@ -89,10 +93,11 @@ export function createDiaryEntry(db: Writer, clock: Clock, actor: Actor, input: 
     if (!getHousehold(tx, householdId) || getHouseholdMember(tx, householdId, memberId)?.homeHostId !== hostId) {
       throw new Error("日记归属无效");
     }
-    if (source && (source.householdId !== householdId || source.sourceMemberId !== memberId
-      || !readKnowledgeSource(tx, source))) {
+    const sourceMessage = source ? readKnowledgeSource(tx, source) : undefined;
+    if (source && (source.householdId !== householdId || source.sourceMemberId !== memberId || !sourceMessage)) {
       throw new Error("日记来源不可用");
     }
+    const visibility: Visibility = input.visibility ?? sourceMessage?.visibility ?? "shared";
     return appendDiary(tx, tx.insert(diaryEntries).values({
       ...businessRow(clock, hostId),
       ...(importedId ? { id: importedId } : {}),
@@ -106,6 +111,7 @@ export function createDiaryEntry(db: Writer, clock: Clock, actor: Actor, input: 
       localDay: input.localDay,
       timeZone: input.timeZone,
       catAllowed: input.catAllowed ?? false,
+      visibility,
     }).returning().get())!;
   }, { behavior: "immediate" });
 }
@@ -130,7 +136,8 @@ export function listAllowedDiaryEntries(db: Reader, filter: DiaryFilter): DiaryE
     diaryInScope(db, filter),
     eq(diaryEntries.catAllowed, true),
     allowedSource(db),
-  )).orderBy(asc(diaryEntries.localDay), asc(diaryEntries.id)).all();
+  )).orderBy(asc(diaryEntries.localDay), asc(diaryEntries.id)).all()
+    .filter((row) => isVisibleToAudience({ visibility: row.visibility, sourceMemberId: row.ownerMemberId }, filter.audienceMemberIds));
 }
 
 function writableDiary(tx: ReplicationTx, actor: Actor, id: string, rev: number) {

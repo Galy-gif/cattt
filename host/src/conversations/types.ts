@@ -9,6 +9,7 @@ export interface Message {
   client_message_id: string | null;
   reply_to_message_id: string | null;
   turn_id: string | null;
+  visibility?: "private" | "shared";
   created_at: number;
 }
 

@@ -190,6 +190,27 @@
       "when": 1795328144014,
       "tag": "0026_r98_member_seats",
       "breakpoints": true
+    },
+    {
+      "idx": 27,
+      "version": "6",
+      "when": 1796030400000,
+      "tag": "0027_visibility_and_bridge",
+      "breakpoints": true
+    },
+    {
+      "idx": 28,
+      "version": "6",
+      "when": 1796060400000,
+      "tag": "0028_connectors",
+      "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "6",
+      "when": 1796100400000,
+      "tag": "0029_phase4_and_phase5",
+      "breakpoints": true
     }
   ]
 }

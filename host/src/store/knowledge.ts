@@ -19,6 +19,8 @@ import type { KnowledgeSource } from "./knowledge-source.ts";
 import { messages } from "./schema/conversations.ts";
 import { members } from "./schema/identity.ts";
 import { boundaries, memories, memoryBlocks } from "./schema/knowledge.ts";
+import { isVisibleToAudience } from "./visibility.ts";
+import type { SharingTier, Visibility } from "./visibility.ts";
 
 export type Memory = typeof memories.$inferSelect;
 export type MemoryBlock = typeof memoryBlocks.$inferSelect;
@@ -40,6 +42,7 @@ export interface KnowledgeFilter {
   sourceMemberId?: string;
   sourceMessageId?: string;
   sourceRevision?: number;
+  audienceMemberIds?: readonly string[];
 }
 
 function matches(table: FactTable, filter: KnowledgeFilter) {
@@ -116,7 +119,7 @@ function memoryForSource(db: Reader, source: FactSource, fingerprint: string) {
 }
 
 function appendMemory(tx: ReplicationTx, row: Memory | undefined) {
-  if (row) {
+  if (row && row.visibility === "shared") {
     appendNativeChange(tx, row.originHostId, row.householdId, replicaAdapters.memory, projectMemoryReplica(tx, row));
   }
   return row;
@@ -150,8 +153,10 @@ function writeMemory(
   if (newerCorrection) {
     return undefined;
   }
+  const visibility: Visibility = origin.visibility;
+  const sharingTier: SharingTier = visibility === "private" ? "raw" : "shared_fact";
   const written = db.insert(memories).values({
-    ...businessRow(clock, originHostId), ...source, fingerprint, predicate, value, correctsPrevious,
+    ...businessRow(clock, originHostId), ...source, fingerprint, predicate, value, correctsPrevious, visibility, sharingTier,
   }).returning().get()!;
   if (dependencies.length) {
     db.insert(memoryExtractionDependencies).values(dependencies.map(({ id, rev }) => ({
@@ -265,7 +270,8 @@ export function listAvailableMemories(
     notExists(matchingMemoryBlocks(db, memories)),
     notExists(matchingNewerCorrections(db)),
     hasValidExtractionDependencies(db, memories.id),
-  )).orderBy(asc(memories.id)).all();
+  )).orderBy(asc(memories.id)).all()
+    .filter((row) => isVisibleToAudience(row, filter.audienceMemberIds));
 }
 
 /** Model use preserves the prior host owner's permission in addition to source proof. */

@@ -7,7 +7,14 @@ export const PEER_INBOX_VERSION = 1;
 export const MAX_BEHAVIOR_BYTES = 16 * 1024;
 export const MAX_RECEIPT_BYTES = 2 * 1024;
 
-export const behaviorKind = z.enum(["group_speak", "relay", "memory_action"]);
+export const behaviorKind = z.enum([
+  "group_speak",
+  "relay",
+  "memory_action",
+  "bridge_direct",
+  "bridge_group",
+  "connector_conflict",
+]);
 export type PeerBehaviorKind = z.infer<typeof behaviorKind>;
 
 const idempotencyKey = z.string().regex(/^[A-Za-z0-9_.:-]{1,128}$/);

@@ -21,6 +21,7 @@ final class DesktopV2Journal {
         let id: String
         let conversationID: String
         let text: String
+        var visibility: V2.Visibility? = nil
         var receiptID: String?
     }
 
@@ -54,8 +55,8 @@ final class DesktopV2Journal {
         state = next
     }
 
-    func enqueue(conversationID: String, text: String) throws -> Pending {
-        let entry = Pending(id: UUID().uuidString, conversationID: conversationID, text: text, receiptID: nil)
+    func enqueue(conversationID: String, text: String, visibility: V2.Visibility? = nil) throws -> Pending {
+        let entry = Pending(id: UUID().uuidString, conversationID: conversationID, text: text, visibility: visibility, receiptID: nil)
         try update { $0.pending.append(entry) }
         return entry
     }
@@ -133,10 +134,13 @@ enum DesktopV2Send {
 extension V2Client {
     func deliver(_ entry: DesktopV2Journal.Pending) async throws -> DesktopV2Send {
         let target = "conversations/\(entry.conversationID)"
-        let request = if let id = entry.receiptID {
-            try request("GET", "\(target)/message-requests/\(id)")
+        let request: URLRequest
+        if let id = entry.receiptID {
+            request = try self.request("GET", "\(target)/message-requests/\(id)")
         } else {
-            try request("POST", "\(target)/messages", body: ["client_message_id": entry.id, "text": entry.text])
+            var body: [String: Any] = ["client_message_id": entry.id, "text": entry.text]
+            if let visibility = entry.visibility { body["visibility"] = visibility.rawValue }
+            request = try self.request("POST", "\(target)/messages", body: body)
         }
         let (data, response) = try await session.data(for: request)
         try validate(response, data: data)

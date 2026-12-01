@@ -1,4 +1,5 @@
 import { SystemClock } from "../clock/index.ts";
+import { renderConnectorContext } from "../connectors/context.ts";
 import type { ModelMessage, ModelRequest } from "../llm/types.ts";
 import { readChatModelHistory, readChatScope } from "../store/chat-context.ts";
 import { ConversationNotFoundError } from "../store/conversations.ts";
@@ -123,8 +124,8 @@ export function assembleChatRequest(db: Pick<StoreDb, "transaction">, input: Cha
     const boundaryText = renderBoundaries(boundaries, names);
     const mentionsDiary = live.trigger.text.includes("日记");
     const companionship = mentionsDiary ? undefined : companionshipTurn(live.trigger.text);
-    const memories = companionship ? [] : listRecallMemories(tx, { householdId });
-    const diaries = mentionsDiary ? listAllowedDiaryEntries(tx, { householdId }) : [];
+    const memories = companionship ? [] : listRecallMemories(tx, { householdId, audienceMemberIds });
+    const diaries = mentionsDiary ? listAllowedDiaryEntries(tx, { householdId, audienceMemberIds }) : [];
     const { text, evidence, facts } = recallKnowledge(live.trigger.text, memories, diaries, names, avoids);
     const soul = currentSoul(tx, householdId, audienceMemberIds, now());
     const soulStamp = (view: typeof soul) => JSON.stringify([view.runtime, view.habits, view.relationships, view.evidence]);
@@ -174,10 +175,16 @@ export function assembleChatRequest(db: Pick<StoreDb, "transaction">, input: Cha
       },
     };
     input.beforePublish?.(guard);
+    const connectorText = renderConnectorContext(tx, {
+      householdId,
+      audienceMemberIds,
+      memberNames: names,
+      nowMs: now(),
+    });
     const request = buildChatPrompt(
       { ...input, conversation, trigger: live.trigger, history: usedHistory },
       (id) => memberLabel(names, id),
-      { boundaries: soulText + boundaryText, recalled: text, companionship },
+      { boundaries: soulText + boundaryText + connectorText, recalled: text, companionship },
     );
     const proofByInput = new Map(usedHistory.map(({ id }, index) => [request.messages[index]!, live.memberSources.get(id)]));
     const factualReply = !companionship && live.trigger.author.kind === "member" ? prepareFactualReply({

@@ -4,6 +4,18 @@ import XCTest
 @testable import HostCore
 
 final class BunAdminTests: XCTestCase {
+    @MainActor func testBonjourEmptyAndMalformedTXTDoesNotCrash() {
+        XCTAssertEqual(MacPairingDiscovery.advertisedHosts(in: Data([5] + Array("hosts".utf8))), [])
+        XCTAssertEqual(MacPairingDiscovery.advertisedHosts(in: Data([6] + Array("hosts=".utf8))), [])
+        XCTAssertEqual(MacPairingDiscovery.advertisedHosts(in: Data([255, 0])), [])
+        let value = Array("hosts=192.168.1.2,fd00::1".utf8)
+        XCTAssertEqual(MacPairingDiscovery.advertisedHosts(in: Data([UInt8(value.count)] + value)), ["192.168.1.2", "fd00::1"])
+        XCTAssertTrue(PeerAddress(host: "fe80::1%en0", port: 123).isValid)
+        XCTAssertTrue(PeerAddress(host: "::1", port: 123).isValid)
+        XCTAssertFalse(PeerAddress(host: "fe80::1%", port: 123).isValid)
+        XCTAssertFalse(PeerAddress(host: "ff02::1", port: 123).isValid)
+    }
+
     func testSyncStateKeepsCommittedPositionWhenPausedOrOffline() throws {
         let json = """
         {"status":"paused","paused":true,"cursor":{"source_host_id":"source","generation":"new","seq":17},

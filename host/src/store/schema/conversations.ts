@@ -35,9 +35,11 @@ export const messages = sqliteTable("messages", {
   replyToMessageId: text("reply_to_message_id").references((): AnySQLiteColumn => messages.id),
   turnId: text("turn_id"),
   publicationEpoch: integer("publication_epoch"),
+  visibility: text("visibility", { enum: ["private", "shared"] }).notNull().default("shared"),
 }, (table) => [
   uniqueIndex("messages_client_idempotency").on(table.conversationId, table.authorMemberId, table.clientMessageId),
   index("messages_conversation_order").on(table.conversationId, table.hlc, table.id),
   check("messages_modality", sql`${table.modality} = 'text'`),
   check("messages_status", sql`${table.status} IN ('complete', 'stopped')`),
+  check("messages_visibility", sql`${table.visibility} IN ('private', 'shared')`),
 ]);

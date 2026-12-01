@@ -8,6 +8,7 @@ import type { ToolModel, ToolRequest } from "../llm/tool-loop.ts";
 import type { ModelClient, ModelUsage } from "../llm/types.ts";
 import type { SummarizeToolHistory } from "../llm/tool-history-summary.ts";
 import { reserveModelCall, settleModelCall } from "../store/model-budget.ts";
+import { isManagedQuotaAvailable, recordManagedTokenUsage } from "../store/entitlements.ts";
 import type { HostContext } from "./index.ts";
 import { ModelAdmission } from "./model-admission.ts";
 
@@ -30,7 +31,7 @@ export class HostModelRuntime {
   private readonly config: ModelConfig;
   private readonly slots = new Map<SlotName, Slot>();
 
-  constructor(private readonly ctx: Pick<HostContext, "config" | "hostId" | "store" | "clock">) {
+  constructor(private readonly ctx: Pick<HostContext, "config" | "hostId" | "store" | "clock"> & { householdId?: string }) {
     this.config = ctx.config.model ?? modelConfigFromEnv({});
     const resources = new Map<string, ModelAdmission>();
     for (const name of ["chat", "router", "worker", "extract"] as const) {
@@ -38,7 +39,7 @@ export class HostModelRuntime {
       const { provider, baseURL } = spec;
       const resource = baseURL ? `${provider}:${baseURL}` : provider;
       const limit = provider === "openai-compatible" ? this.config.MODEL_LOCAL_CONCURRENCY
-        : provider === "deepseek" ? this.config.MODEL_CLOUD_CONCURRENCY : this.config.MODEL_MOCK_CONCURRENCY;
+        : (provider === "deepseek" || provider === "managed") ? this.config.MODEL_CLOUD_CONCURRENCY : this.config.MODEL_MOCK_CONCURRENCY;
       const admission = resources.get(resource) ?? new ModelAdmission(limit);
       resources.set(resource, admission);
       this.slots.set(name, { spec, client: createSlotModel(this.config, name, spec), admission });
@@ -144,6 +145,9 @@ export class HostModelRuntime {
     const { ctx, config } = this;
     const { spec, admission } = this.resolve(name);
     if (!isConfigured(spec)) { throw new ModelAuthError(); }
+    if (spec.provider === "managed" && ctx.householdId && !isManagedQuotaAvailable(ctx.store.db, ctx.clock, ctx.householdId)) {
+      throw new ModelBudgetExceeded();
+    }
     const bytes = Buffer.byteLength(JSON.stringify(input));
     if (bytes > INPUT_BUDGET || !Number.isSafeInteger(outputLimit) || outputLimit < 1 || outputLimit > 8000) {
       throw new Error("model_input_budget: 模型请求超出限制");
@@ -160,7 +164,15 @@ export class HostModelRuntime {
       if (!id) { throw new ModelBudgetExceeded(); }
       const started = performance.now();
       return (status: "completed" | "failed", usage?: ModelUsage) => {
-        try { settleModelCall(ctx.store.db, id, status, Math.floor(performance.now() - started), usage); }
+        try {
+          settleModelCall(ctx.store.db, id, status, Math.floor(performance.now() - started), usage);
+          if (spec.provider === "managed" && status === "completed" && ctx.householdId) {
+            const consumed = (usage?.inputTokens ?? 0) + (usage?.outputTokens ?? 0);
+            if (consumed > 0) {
+              recordManagedTokenUsage(ctx.store.db, ctx.clock, ctx.householdId, consumed);
+            }
+          }
+        }
         finally { release(); }
       };
     } catch (error) {

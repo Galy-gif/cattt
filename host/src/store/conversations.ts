@@ -26,6 +26,8 @@ import { members } from "./schema/identity.ts";
 import { turns } from "./schema/turns.ts";
 import { createTurn, initialTurn } from "./turn-writes.ts";
 import type { Append, TurnRow } from "./turn-writes.ts";
+import { resolveDirectMessageVisibility } from "./visibility.ts";
+import type { Visibility } from "./visibility.ts";
 
 export class ConversationNotFoundError extends Error {}
 export class NotPublisherError extends Error {}
@@ -78,7 +80,7 @@ function dto(row: MessageRow): Message {
     id: row.id, conversation_id: row.conversationId, cursor: cursor(row),
     author: row.authorMemberId === null ? { kind: "cat" } : { kind: "member", member_id: row.authorMemberId },
     text: row.text, modality: row.modality, status: row.status, client_message_id: row.clientMessageId,
-    reply_to_message_id: row.replyToMessageId, turn_id: row.turnId, created_at: row.createdAt,
+    reply_to_message_id: row.replyToMessageId, turn_id: row.turnId, visibility: row.visibility, created_at: row.createdAt,
   };
 }
 
@@ -215,16 +217,28 @@ export function readMessages(
 /** 轮次与 Router 共用持久消息写入。调用方在同一事务核对发布权限。 */
 export function appendCatMessage(
   db: ReplicationTx, clock: Clock,
-  input: Pick<MessageRow, "conversationId" | "text" | "replyToMessageId" | "turnId" | "status"> & { hostId: string; publicationEpoch?: number | null; knowledgeEvidence?: RecallEvidence[] },
+  input: Pick<MessageRow, "conversationId" | "text" | "replyToMessageId" | "turnId" | "status"> & {
+    hostId: string; publicationEpoch?: number | null; knowledgeEvidence?: RecallEvidence[]; visibility?: Visibility;
+  },
 ): MessageRow {
-  const { hostId, knowledgeEvidence, ...message } = input;
+  const { hostId, knowledgeEvidence, visibility: explicitVisibility, ...message } = input;
+  let visibility: Visibility = explicitVisibility ?? "shared";
+  if (explicitVisibility === undefined && message.replyToMessageId) {
+    const parent = db.select({ visibility: messages.visibility }).from(messages)
+      .where(eq(messages.id, message.replyToMessageId)).get();
+    if (parent?.visibility === "private") {
+      visibility = "private";
+    }
+  }
   const row = db.insert(messages).values({
-    ...businessRow(clock, hostId), ...message, authorMemberId: null, modality: "text", clientMessageId: null,
+    ...businessRow(clock, hostId), ...message, visibility, authorMemberId: null, modality: "text", clientMessageId: null,
   }).returning().get()!;
   const conversation = db.update(conversations).set({ ...revision(clock), rev: sql`${conversations.rev} + 1` })
     .where(eq(conversations.id, input.conversationId)).returning().get()!;
   saveReplyKnowledge(db, row.id, knowledgeEvidence ?? []);
-  appendNativeChange(db, hostId, conversation.householdId, replicaAdapters.message, projectMessageReplica(db, row));
+  if (row.visibility === "shared") {
+    appendNativeChange(db, hostId, conversation.householdId, replicaAdapters.message, projectMessageReplica(db, row));
+  }
   return row;
 }
 
@@ -233,6 +247,7 @@ export interface MemberMessageInput {
   memberId: string;
   clientMessageId: string;
   text: string;
+  visibility?: Visibility;
 }
 
 export type GroupReplyPolicy = (
@@ -264,13 +279,18 @@ export function publishMemberMessage(
   tx: ReplicationTx, clock: Clock, hostId: string, householdId: string, input: MemberMessageInput,
   append?: Append, proof?: PublicationProof, groupReply: GroupReplyPolicy = quietGroupReply, policy?: SendPolicy,
 ) {
-  const { memberId, ...content } = input;
+  const { memberId, visibility: explicitVisibility, ...content } = input;
+  const scope = readConversationScope(tx, input.conversationId)!;
+  const visibility: Visibility = scope.kind === "group"
+    ? "shared"
+    : resolveDirectMessageVisibility(tx, memberId, explicitVisibility);
   const row = tx.insert(messages).values({
-    ...businessRow(clock, hostId), ...content, authorMemberId: memberId, modality: "text",
+    ...businessRow(clock, hostId), ...content, visibility, authorMemberId: memberId, modality: "text",
     status: "complete", replyToMessageId: null, turnId: null, publicationEpoch: proof?.epoch ?? null,
   }).returning().get()!;
-  appendNativeChange(tx, hostId, householdId, replicaAdapters.message, projectMessageReplica(tx, row));
-  const scope = readConversationScope(tx, row.conversationId)!;
+  if (row.visibility === "shared") {
+    appendNativeChange(tx, hostId, householdId, replicaAdapters.message, projectMessageReplica(tx, row));
+  }
   const syntheticEpoch = proof && policy?.groupPublicationAuthority?.currentEpoch(tx, {
     hostId, householdId, conversationId: row.conversationId, now: clock.wallMs(),
   });
@@ -295,7 +315,7 @@ export function publishMemberMessage(
 
 export function sendMessage(
   db: Pick<StoreDb, "transaction">, clock: Clock, actor: Actor, conversationId: string,
-  input: { clientMessageId: string; text: string },
+  input: { clientMessageId: string; text: string; visibility?: Visibility },
   append?: Append, window?: PublicationWindow, groupReply?: GroupReplyPolicy, policy?: SendPolicy,
 ) {
   const text = input.text.trim();
@@ -304,11 +324,14 @@ export function sendMessage(
   }
   return db.transaction((tx) => {
     const conversation = visibleConversation(tx, actor, conversationId);
+    if (conversation.kind === "group" && input.visibility === "private") {
+      throw new InvalidChatRequestError("群聊消息不可设为仅自己可见");
+    }
     const hostId = getHostMeta(tx, "host_id");
     if (!hostId || (conversation.kind === "direct" && conversation.publisherHostId !== hostId)) {
       throw new NotPublisherError();
     }
-    const write = { conversationId, memberId: actor.memberId, clientMessageId: input.clientMessageId, text };
+    const write = { conversationId, memberId: actor.memberId, clientMessageId: input.clientMessageId, text, visibility: input.visibility };
     const existing = findMemberMessage(tx, write);
     if (existing) {
       if (existing.deletedAt !== null) throw new ConversationNotFoundError();

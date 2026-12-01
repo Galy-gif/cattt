@@ -47,6 +47,9 @@ PLIST="$BUNDLE/Contents/Info.plist"
   -c 'Add :CFBundleExecutable string CatttBunHost' -c 'Add :CFBundleName string 团子开发宿主' \
   -c 'Add :CFBundlePackageType string APPL' -c "Add :CFBundleVersion string $VERSION" \
   -c "Add :CFBundleShortVersionString string $VERSION" -c 'Add :LSMinimumSystemVersion string 14.0' \
+  -c 'Add :NSLocalNetworkUsageDescription string 查找附近的猫猫 Mac 并同步家庭。' \
+  -c 'Add :NSCalendarsFullAccessUsageDescription string 仅在你主动开启系统日历连接后读取白名单日程与写入确认后的共同安排。' \
+  -c 'Add :NSBonjourServices array' -c 'Add :NSBonjourServices:0 string _cattt-pair._tcp' -c 'Add :NSBonjourServices:1 string _cattt-peer._tcp' \
   -c 'Add :LSUIElement bool false' "$PLIST"
 codesign --force -s - "$BIN/cattt-host"
 codesign --force -s - "$BUNDLE"

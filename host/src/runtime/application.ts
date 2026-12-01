@@ -9,6 +9,8 @@ import { JobRunner } from "../jobs/index.ts";
 import { extractSpec, modelConfigFromEnv } from "../llm/config.ts";
 import { registerMemoryExtraction } from "../memory/jobs.ts";
 import { RelayService } from "../relay/index.ts";
+import { BridgeService } from "../bridge/index.ts";
+import { ConnectorService } from "../connectors/service.ts";
 import { registerCatDiaryPublisher } from "../router/cat-diary.ts";
 import { ReportRouter } from "../router/index.ts";
 import { quietGroupReply, readConversationScope } from "../store/conversations.ts";
@@ -41,6 +43,8 @@ export function startConfiguredHost(
   const merged: HostConfig = {
     ...config, model,
     relay: new RelayService(transport, jobs, channel),
+    bridge: config.bridge ?? new BridgeService(channel),
+    connectors: config.connectors ?? new ConnectorService(channel),
     ticketAdmission: {
       readKnowledgeSource,
       allowsTopic(db, { householdId, memberId, conversationId, text }) {

@@ -14,6 +14,7 @@ export class ReportRouter implements Component {
   private assessing?: Promise<void>;
   private delivering?: Promise<void>;
   private relaying?: Promise<void>;
+  private bridging?: Promise<void>;
   private readonly pollIntervalMs: number;
 
   constructor(options: { pollIntervalMs?: number } = {}) {
@@ -52,6 +53,21 @@ export class ReportRouter implements Component {
               reportError(error);
             }
           }).finally(() => { this.relaying = undefined; });
+        }
+        if (ctx.config.bridge && !this.bridging && !abort.signal.aborted) {
+          const bridge = ctx.config.bridge;
+          this.bridging = bridge.runCycle(ctx, abort.signal, model).catch((error) => {
+            if (!abort.signal.aborted) {
+              reportError(error);
+            }
+          }).finally(() => { this.bridging = undefined; });
+        }
+        if (ctx.config.connectors && !abort.signal.aborted) {
+          try {
+            ctx.config.connectors.dispatchPendingConflicts(ctx);
+          } catch (error) {
+            reportError(error);
+          }
         }
         if (model && !this.assessing) {
           const due = dueInference(ctx);
@@ -105,7 +121,8 @@ export class ReportRouter implements Component {
     recoverInterruptedPush(ctx);
     this.unsubscribe = [
       ctx.bus.subscribe("worker:report", scan), ctx.bus.subscribe("inference:wake", scan),
-      ctx.bus.subscribe("relay:wake", scan),
+      ctx.bus.subscribe("relay:wake", scan), ctx.bus.subscribe("bridge:wake", scan),
+      ctx.bus.subscribe("connectors:wake", scan),
     ];
     this.timer = setInterval(scan, this.pollIntervalMs);
     scan();
@@ -115,6 +132,6 @@ export class ReportRouter implements Component {
     clearInterval(this.timer);
     for (const unsubscribe of this.unsubscribe.splice(0)) { unsubscribe(); }
     this.abort?.abort();
-    await Promise.all([this.delivering, this.assessing, this.relaying]);
+    await Promise.all([this.delivering, this.assessing, this.relaying, this.bridging]);
   }
 }

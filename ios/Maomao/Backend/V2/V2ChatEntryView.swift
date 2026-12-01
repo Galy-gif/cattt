@@ -191,12 +191,27 @@ private struct V2ConversationView: View {
                                         .frame(maxWidth: .infinity).padding(.vertical, 40)
                                 }
                                 ForEach(chat.messages[conversation.id] ?? []) { message in
+                                    let isMine = message.author.memberId == chat.connection.identity.member.id
+                                    let visibilityTag = conversation.kind == .direct && isMine
+                                        ? (message.visibility == .shared ? " · 可互通" : (message.visibility == .private ? " · 仅自己" : ""))
+                                        : ""
                                     VStack(alignment: .leading, spacing: 6) {
-                                        bubble(message.text, sender: chat.sender(message.author), mine: message.author.memberId == chat.connection.identity.member.id)
+                                        bubble(message.text, sender: chat.sender(message.author) + visibilityTag, mine: isMine)
                                             .contextMenu {
                                                 Button("复制") {
                                                     UIPasteboard.general.string = message.text
                                                     store.announce("已复制")
+                                                }
+                                                if conversation.kind == .direct, isMine {
+                                                    if message.visibility == .shared {
+                                                        Button("改为仅自己可见") {
+                                                            Task { await chat.updateMessageVisibility(message, to: .private) }
+                                                        }
+                                                    } else {
+                                                        Button("改为可互通") {
+                                                            Task { await chat.updateMessageVisibility(message, to: .shared) }
+                                                        }
+                                                    }
                                                 }
                                                 if chat.canReply(message) {
                                                     Button("请团子重答") { Task { await chat.reply(to: message) } }
@@ -362,6 +377,61 @@ private struct V2ConversationView: View {
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
                     .background(Palette.card, in: RoundedRectangle(cornerRadius: Metrics.radiusSm))
+                }
+                if conversation.kind == .direct, let proposal = chat.bridgeProposals.first {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("要我悄悄跟 TA 提一句吗？")
+                            .font(Typo.sans(13, weight: .medium))
+                            .foregroundStyle(Palette.ink)
+                        Text(proposal.draftSummary)
+                            .font(Typo.sans(12.5))
+                            .foregroundStyle(Palette.ink2)
+                            .lineLimit(2)
+                        HStack(spacing: 12) {
+                            Button("悄悄提一句") {
+                                Task { await chat.respondBridgeProposal(proposal, action: "confirm") }
+                            }
+                            .font(Typo.sans(13, weight: .medium))
+                            .foregroundStyle(Palette.accent)
+                            Button("先不用") {
+                                Task { await chat.respondBridgeProposal(proposal, action: "dismiss") }
+                            }
+                            .font(Typo.sans(13))
+                            .foregroundStyle(Palette.ink2)
+                            Spacer(minLength: 0)
+                        }
+                    }
+                    .padding(12)
+                    .background(Palette.card, in: RoundedRectangle(cornerRadius: Metrics.radiusCard))
+                    .softShadow()
+                }
+                if conversation.kind == .direct {
+                    HStack(spacing: 8) {
+                        Button {
+                            chat.toggleDirectVisibility()
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: chat.directVisibility.symbol)
+                                    .font(.system(size: IconSize.sm - 2, weight: .medium))
+                                Text(chat.directVisibility.label)
+                                    .font(Typo.sans(12.5, weight: .medium))
+                            }
+                            .foregroundStyle(chat.directVisibility == .shared ? Palette.accent : Palette.ink2)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(
+                                chat.directVisibility == .shared ? Palette.accent.opacity(0.14) : Palette.chip,
+                                in: Capsule(style: .continuous)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("v2VisibilityToggle")
+                        Text(chat.directVisibility == .shared ? "团子可带入双方共享与轻桥接" : "仅留在你和团子的私密记忆")
+                            .font(Typo.sans(12))
+                            .foregroundStyle(Palette.ink3)
+                            .lineLimit(1)
+                        Spacer(minLength: 0)
+                    }
                 }
                 HStack(alignment: .bottom, spacing: 10) {
                     TextField(conversation.kind == .group ? "和大家说点什么…" : "和团子说点什么…", text: draft, axis: .vertical)

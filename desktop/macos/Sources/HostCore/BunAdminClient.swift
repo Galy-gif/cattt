@@ -10,7 +10,7 @@ public enum BunAdminError: Error, LocalizedError, Equatable {
     public var errorDescription: String? {
         switch self {
         case .invalidDescriptor: return "结对描述符无效，或证书与其中的指纹不符。请让对方重新导出。"
-        case .invalidAddress: return "请输入局域网 IPv4 或 .local 地址，以及有效的端口。"
+        case .invalidAddress: return "请输入有效的局域网地址和端口。"
         case .invalidID: return "标识无效，请刷新设置。"
         case .fingerprintMismatch: return "请输入通过可信途径核对的完整 64 位指纹。"
         case .missingToken: return "本机管理凭证尚未就绪，请检查宿主状态。"
@@ -22,6 +22,12 @@ public enum BunAdminError: Error, LocalizedError, Equatable {
             case "peer_certificate_invalid": return "对端证书校验失败，请检查系统日期并重新交换描述符。"
             case "peer_household_conflict": return "只有空白宿主可以加入已有家庭。请检查两台 Mac 的家庭归属。"
             case "peer_protocol_unsupported": return "两台 Mac 的同步协议不兼容，请更新后重新结对。"
+            case "mac_pairing_code_invalid": return "配对码不正确、已用或已过期。请核对，或在对方 Mac 上重新生成。"
+            case "mac_pairing_unreachable": return "无法访问对方的配对服务，请确认两台 Mac 连接到可互访的局域网，且匹配码仍有效。"
+            case "mac_pairing_unavailable": return "请在建有家庭并已设置首位成员的 Mac 上生成配对码。"
+            case "mac_pairing_ambiguous": return "有多个匹配的配对会话，请在对方 Mac 重新生成匹配码。"
+            case "mac_pairing_recovery_pending": return "配对认证已完成，正在恢复连接，请保持两台 Mac 在线。"
+            case "mac_pairing_busy": return "正在连接另一台 Mac，请稍后再试。"
             case "peer_connection_failed": return "无法完成对端握手。请确认两台 Mac 在同一局域网、地址正确，且对方已核对完整指纹并批准。"
             case "peer_not_active": return "这台 Mac 当前没有有效结对，请刷新状态或重新批准并连接。"
             case "peer_sync_pending": return "请等创建家庭的 Mac 同步首位成员和群聊，再生成邀请。"
@@ -41,12 +47,25 @@ public struct PeerAddress: Codable, Equatable {
     public let host: String
     public let port: UInt16
 
+    public init(host: String, port: UInt16) {
+        self.host = host
+        self.port = port
+    }
+
     private var isLocal: Bool {
         if host == "localhost" { return true }
         if host.utf8.count <= 253, host.range(
             of: #"^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+local$"#,
             options: [.regularExpression, .caseInsensitive]
         ) != nil { return true }
+        let parts = host.split(separator: "%", omittingEmptySubsequences: false)
+        var ipv6 = in6_addr()
+        if let address = parts.first, inet_pton(AF_INET6, String(address), &ipv6) == 1 {
+            guard parts.count <= 2, parts.count == 1 || parts[1].range(of: #"^[a-zA-Z0-9_.-]{1,32}$"#, options: .regularExpression) != nil else { return false }
+            let text = address.lowercased()
+            return text == "::1" || text.hasPrefix("fc") || text.hasPrefix("fd")
+                || text.range(of: #"^fe[89ab]"#, options: .regularExpression) != nil
+        }
         var address = in_addr()
         guard inet_pton(AF_INET, host, &address) == 1 else { return false }
         let bytes = UInt32(bigEndian: address.s_addr)
@@ -57,6 +76,16 @@ public struct PeerAddress: Codable, Equatable {
     }
 
     var isValid: Bool { port > 0 && !host.utf8.contains(0) && isLocal }
+}
+
+public struct MacPairingOffer: Decodable, Identifiable {
+    public let id: String
+    public let code: String
+    public let port: UInt16
+    public let expiresAt: Int64
+    public let hosts: [String]
+
+    enum CodingKeys: String, CodingKey { case id = "offer", code, port, hosts, expiresAt = "expires_at" }
 }
 
 public struct PeerDescriptor: Codable, Equatable {
@@ -148,10 +177,10 @@ public struct PeerSyncState: Decodable {
 
         public var recovery: String? {
             switch self {
-            case .unpaired: return "在对方 Mac 上核对指纹，并完成批准或连接。"
+            case .unpaired: return "正在等待对方恢复连接。"
             case .waiting: return "已保存上次水位，宿主会继续重试。"
-            case .unavailable: return "检查对方是否在线，以及局域网地址和双方批准状态。宿主会自动重试。"
-            case .upgradeRequired: return "更新两台 Mac 的宿主后重新核对指纹并连接。"
+            case .unavailable: return "另一台 Mac 暂时离线，回来后会继续同步。"
+            case .upgradeRequired: return "请更新两台 Mac 上的猫猫，再重新连接。"
             case .error: return "已保存上次水位。若持续失败，请查看开发数据目录里的 logs/bun.log。"
             default: return nil
             }
@@ -190,9 +219,10 @@ public struct BunPeer: Decodable, Identifiable {
     public let status: Status
     public let access: String?
     public let sync: PeerSyncState
+    public let displayName: String?
 
     enum CodingKeys: String, CodingKey {
-        case id = "host_id", address, fingerprint, status, access, sync
+        case id = "host_id", address, fingerprint, status, access, sync, displayName = "display_name"
     }
 }
 
@@ -219,12 +249,13 @@ public struct BunMemberState: Decodable {
     public let household: Household
     public let members: [BunMember]
     public let maxMembers: Int
+    public let syncReady: Bool?
 
     public var isCreator: Bool { household.originHostID == hostID }
     public var localMembers: [BunMember] { members.filter { $0.homeHostID == hostID } }
 
     enum CodingKeys: String, CodingKey {
-        case hostID = "host_id", household, members, maxMembers = "max_members"
+        case hostID = "host_id", household, members, maxMembers = "max_members", syncReady = "sync_ready"
     }
 }
 
@@ -280,6 +311,39 @@ public struct BunAdminClient {
     public func peers() async throws -> [BunPeer] {
         struct Result: Decodable { let peers: [BunPeer] }
         return try await get(Result.self, "peers").peers
+    }
+
+    public func macPairingOffer() async throws -> MacPairingOffer {
+        try decode(MacPairingOffer.self, from: await send("mac-pairing/offer", method: "POST").0)
+    }
+
+    public func cancelMacPairing(id: String) async throws {
+        try await remove(resource("mac-pairing/offer", id: id))
+    }
+
+    public func connectMac(code: String, address: PeerAddress) async throws -> BunPeer {
+        guard address.isValid else { throw BunAdminError.invalidAddress }
+        return try await connectMac(code: code, candidates: [MacDiscoveryCandidate(id: "manual", addresses: [address])])
+    }
+
+    public func connectMac(code: String, candidates: [MacDiscoveryCandidate]) async throws -> BunPeer {
+        struct Body: Encodable { let code: String; let candidates: [MacDiscoveryCandidate] }
+        struct Result: Decodable { let peer: BunPeer }
+        let body = try JSONEncoder().encode(Body(code: code, candidates: candidates))
+        return try decode(Result.self, from: await send("mac-pairing/connect", method: "POST", body: body, timeout: 60).0).peer
+    }
+
+    public func resumeMacPairing() async throws {
+        struct Recovery: Decodable { let pending: Bool }
+        if try await get(Recovery.self, "mac-pairing/recovery").pending {
+            _ = try await send("mac-pairing/resume", method: "POST", timeout: 30)
+        }
+    }
+
+    public func refreshPeerAddress(hostID: String, address: PeerAddress) async throws {
+        guard address.isValid else { throw BunAdminError.invalidAddress }
+        _ = try await send(resource("peers", id: hostID) + "/address", method: "POST",
+                           body: JSONEncoder().encode(address), timeout: 12)
     }
 
     public func pair(_ identity: PeerDescriptor, verifiedFingerprint: String, action: PeerPairingAction) async throws -> BunPeer {
@@ -361,13 +425,13 @@ public struct BunAdminClient {
         catch { throw BunAdminError.invalidResponse }
     }
 
-    private func send(_ path: String, method: String = "GET", body: Data? = nil) async throws -> (Data, HTTPURLResponse) {
+    private func send(_ path: String, method: String = "GET", body: Data? = nil, timeout: TimeInterval = 12) async throws -> (Data, HTTPURLResponse) {
         struct Failure: Decodable {
             struct Detail: Decodable { let code: String }
             let error: Detail
         }
         let token = try Self.adminToken(in: dataDirectory)
-        var request = URLRequest(url: baseURL.appendingPathComponent("host/" + path), timeoutInterval: 12)
+        var request = URLRequest(url: baseURL.appendingPathComponent("host/" + path), timeoutInterval: timeout)
         request.httpMethod = method
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         if let body {

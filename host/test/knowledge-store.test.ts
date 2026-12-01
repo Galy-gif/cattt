@@ -287,7 +287,7 @@ test("0009 已落盘的成员事实和屏蔽可升级，随后可写家庭主体
     expect(readChangePage(db, hostId).changes.map(({ kind }) => kind))
       .toEqual(expect.arrayContaining(["memory", "memory_block"]));
     expect(raw.query("PRAGMA foreign_key_check").all()).toEqual([]);
-    expect(listAvailableMemories(db, { householdId })).toEqual([{ ...old, correctsPrevious: false }]);
+    expect(listAvailableMemories(db, { householdId })).toEqual([{ ...old, correctsPrevious: false, visibility: "shared", sharingTier: "shared_fact" }]);
     expect(createMemoryBlock(db, clock, block)).toEqual(block);
     expect(saveMemory(db, clock, { ...input, subjectMemberId: null })).toMatchObject({ subjectMemberId: null });
   } finally {

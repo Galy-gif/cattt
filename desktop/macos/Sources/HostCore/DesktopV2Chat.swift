@@ -25,6 +25,12 @@ final class DesktopV2Chat: ObservableObject {
     @Published private var names: [String: String] = [:]
     @Published var selected = ""
     @Published var drafts: [String: String] = [:]
+    @Published var directVisibility: V2.Visibility = .private
+    @Published private(set) var bridgeProposals: [V2.BridgeProposal] = []
+    @Published private(set) var connectorOverview: V2.ConnectorOverview?
+    @Published private(set) var connectorNotice: String?
+    @Published private(set) var connectorBusy = false
+    private let calendarBridge = MacCalendarBridge()
 
     private let enrollmentClient: DesktopV2Enrollment
     private var endpoint: DesktopV2Enrollment.Endpoint?
@@ -102,6 +108,10 @@ final class DesktopV2Chat: ObservableObject {
         replying.removeAll()
         drafts.removeAll()
         names.removeAll()
+        bridgeProposals.removeAll()
+        connectorOverview = nil
+        connectorNotice = nil
+        directVisibility = .private
         generation = nil
     }
 
@@ -159,11 +169,15 @@ final class DesktopV2Chat: ObservableObject {
         let local = try DesktopV2Journal(scope: endpoint.scope, memberID: connection.me.member.id)
         let people = try await connection.client.members()
         let visible = Self.visible(try await connection.client.conversations(), memberID: connection.me.member.id)
+        let visibilityPref = try? await connection.client.visibilityPreference()
+        let initialProposals = (try? await connection.client.bridgeProposals()) ?? []
         try Task.checkCancellation()
         guard self.endpoint?.scope.key == endpoint.scope.key else { throw CancellationError() }
         names = Dictionary(uniqueKeysWithValues: people.map { ($0.id, $0.displayName) })
         names[connection.me.member.id] = connection.me.member.displayName
         conversations = visible
+        if let visibilityPref { directVisibility = visibilityPref.defaultDirectVisibility }
+        bridgeProposals = initialProposals
         if !visible.contains(where: { $0.id == selected }) { selected = visible.first?.id ?? "" }
         journal = local
         pending = local.pending
@@ -183,13 +197,149 @@ final class DesktopV2Chat: ObservableObject {
     func send(_ conversationID: String) {
         let text = drafts[conversationID, default: ""].trimmingCharacters(in: .whitespacesAndNewlines)
         guard allows(conversationID), !text.isEmpty, text.utf16.count <= 4000, let journal else { return }
+        let visibility: V2.Visibility? = conversations.first(where: { $0.id == conversationID })?.kind == .direct
+            ? directVisibility : nil
         do {
-            _ = try journal.enqueue(conversationID: conversationID, text: text)
+            _ = try journal.enqueue(conversationID: conversationID, text: text, visibility: visibility)
             pending = journal.pending
             drafts[conversationID] = ""
             issues[conversationID] = nil
             pacer.wake()
         } catch { issues[conversationID] = error.localizedDescription }
+    }
+
+    func toggleDirectVisibility() {
+        directVisibility = directVisibility == .private ? .shared : .private
+    }
+
+    func updateMessageVisibility(_ message: V2.Message, to visibility: V2.Visibility) async {
+        guard let client, allows(message.conversationId) else { return }
+        do {
+            let updated = try await client.setMessageVisibility(id: message.id, visibility: visibility)
+            if var list = history[message.conversationId],
+               let index = list.firstIndex(where: { $0.id == updated.id }) {
+                list[index] = updated
+                history[message.conversationId] = list
+            }
+            issues[message.conversationId] = nil
+        } catch {
+            issues[message.conversationId] = error.localizedDescription
+        }
+    }
+
+    func respondBridgeProposal(_ proposal: V2.BridgeProposal, action: String) async {
+        guard let client else { return }
+        do {
+            _ = try await client.respondBridgeProposal(id: proposal.id, action: action)
+            bridgeProposals.removeAll { $0.id == proposal.id }
+            pacer.wake()
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    func refreshConnectors() async {
+        guard let client else { return }
+        do {
+            connectorOverview = try await client.connectors()
+        } catch {
+            connectorNotice = error.localizedDescription
+        }
+    }
+
+    func enableConnector(kind: String, displayName: String, visibilityMode: V2.ConnectorVisibilityMode = .private) async {
+        guard let client, !connectorBusy else { return }
+        connectorBusy = true
+        defer { connectorBusy = false }
+        do {
+            let scope: [String: Any] = kind == "apple_calendar" ? ["source_mode": "eventkit_bridge", "lookahead_days": 14] : [:]
+            _ = try await client.createConnector(kind: kind, displayName: displayName, scopeConfig: scope, visibilityMode: visibilityMode)
+            connectorOverview = try await client.connectors()
+            connectorNotice = "已添加「\(displayName)」，默认仅自己可见。"
+        } catch {
+            connectorNotice = error.localizedDescription
+        }
+    }
+
+    func updateConnectorVisibility(_ account: V2.ConnectorAccount, to mode: V2.ConnectorVisibilityMode) async {
+        guard let client, !connectorBusy else { return }
+        connectorBusy = true
+        defer { connectorBusy = false }
+        do {
+            _ = try await client.updateConnector(id: account.id, visibilityMode: mode)
+            connectorOverview = try await client.connectors()
+            connectorNotice = mode == .private ? "已改为仅自己可见，并清除对端共享投影。" : "已更新为「\(mode.label)」。"
+        } catch {
+            connectorNotice = error.localizedDescription
+        }
+    }
+
+    func removeConnector(_ account: V2.ConnectorAccount) async {
+        guard let client, !connectorBusy else { return }
+        connectorBusy = true
+        defer { connectorBusy = false }
+        do {
+            try await client.deleteConnector(id: account.id)
+            connectorOverview = try await client.connectors()
+            connectorNotice = "已断开「\(account.displayName)」。"
+        } catch {
+            connectorNotice = error.localizedDescription
+        }
+    }
+
+    func syncConnector(_ account: V2.ConnectorAccount) async {
+        guard let client, !connectorBusy else { return }
+        connectorBusy = true
+        defer { connectorBusy = false }
+        do {
+            if account.kind == "apple_calendar" {
+                try await calendarBridge.requestAccess()
+                let items = calendarBridge.fetchEvents(lookaheadDays: 14)
+                let count = try await client.ingestConnectorItems(id: account.id, items: items)
+                connectorNotice = "已同步系统日历，更新 \(count) 条近期日程。"
+            } else {
+                try await client.syncConnector(id: account.id)
+                connectorNotice = "已完成「\(account.displayName)」同步。"
+            }
+            connectorOverview = try await client.connectors()
+        } catch {
+            connectorNotice = error.localizedDescription
+        }
+    }
+
+    func respondConnectorWriteProposal(_ proposal: V2.ConnectorWriteProposal, action: String) async {
+        guard let client, !connectorBusy else { return }
+        connectorBusy = true
+        defer { connectorBusy = false }
+        do {
+            let updated = try await client.respondConnectorWriteProposal(id: proposal.id, action: action)
+            if action == "confirm", updated.status == "confirmed" {
+                try await calendarBridge.requestAccess()
+                let externalID = try calendarBridge.applyWriteProposal(updated)
+                _ = try await client.markConnectorWriteProposalApplied(id: updated.id, externalEventID: externalID)
+                connectorNotice = "已写入系统日历「\(proposal.title)」。"
+            } else if action == "confirm" {
+                connectorNotice = "已确认写入「\(proposal.title)」。"
+            }
+            connectorOverview = try await client.connectors()
+        } catch {
+            connectorNotice = error.localizedDescription
+        }
+    }
+
+    func respondMcpToolProposal(_ proposal: V2.McpToolProposal, action: String) async {
+        guard let client, !connectorBusy else { return }
+        connectorBusy = true
+        defer { connectorBusy = false }
+        do {
+            let updated = try await client.respondMcpToolProposal(id: proposal.id, action: action)
+            connectorNotice = updated.status == "applied"
+                ? "已执行外部工具「\(proposal.toolName)」。"
+                : (action == "dismiss" ? "已取消「\(proposal.toolName)」。" : "操作状态：\(updated.status)")
+            connectorOverview = try await client.connectors()
+        } catch {
+            connectorNotice = error.localizedDescription
+        }
     }
 
     func clearIssue(_ conversationID: String) {
@@ -260,6 +410,9 @@ final class DesktopV2Chat: ObservableObject {
             }
             try await refresh(id, using: client)
             try reconcile(id, journal: journal)
+        }
+        if let proposals = try? await client.bridgeProposals() {
+            bridgeProposals = proposals
         }
         error = nil
     }

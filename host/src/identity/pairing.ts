@@ -3,6 +3,8 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { Hono } from "hono";
 import { z } from "zod";
 import type { HostContext } from "../runtime/index.ts";
+import { applyAdminEntitlement, entitlementDto } from "../entitlements/routes.ts";
+import { readHouseholdEntitlement } from "../store/entitlements.ts";
 import { listMembers, revokeDevice } from "../store/identity.ts";
 import { issuePairingCode, listPairedDevices, normalizePairingCode, redeemPairingCode, revokeLocalDevice } from "../store/pairing.ts";
 import { requireActor } from "./middleware.ts";
@@ -67,6 +69,17 @@ export function hostAdminRoutes(
   if (peerAdmin) {
     app.route("/", peerAdmin);
   }
+  app.get("/entitlements", (c) => {
+    const view = readHouseholdEntitlement(ctx.store.db, ctx.clock, ctx.householdId);
+    return c.json(entitlementDto(view));
+  });
+  app.put("/entitlements", async (c) => {
+    const applied = applyAdminEntitlement(ctx, await c.req.json().catch(() => null));
+    if (!applied.ok) {
+      return c.json(badRequest, 400);
+    }
+    return c.json(entitlementDto(applied.view));
+  });
   app.post("/pairing-codes", async (c) => {
     const parsed = z.object({ member_id: z.uuid() }).strict().safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) {

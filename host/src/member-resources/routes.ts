@@ -281,19 +281,24 @@ export function memberResourceRoutes(ctx: HostContext, peer?: PeerBehaviorChanne
   app.get("/diary/:id", auth, (c) => {
     const actor = c.get("actor");
     const id = idParam(c);
-    return c.json({ entry: db.transaction((tx) => projectDiaryEntry(tx, actor,
-      found(getSharedDiaryEntry(tx, actor.householdId, id)))) });
+    return c.json({ entry: db.transaction((tx) => found(projectDiaryEntry(tx, actor,
+      found(getSharedDiaryEntry(tx, actor.householdId, id))))) });
   });
   app.post("/diary", auth, write(z.object({
     request_id: requestId, text: diaryText, ...diaryDate,
-    cat_allowed: z.boolean().default(false), source: sourceRef.optional(),
+    cat_allowed: z.boolean().default(false),
+    visibility: z.enum(["private", "shared"]).optional(),
+    source: sourceRef.optional(),
   }).strict(), "entry", (tx, actor, _c, body) => {
     const date = { recordedAt: body.recorded_at, localDay: body.local_day, timeZone: body.time_zone };
     if (!matchesDiaryLocalDay(date)) {
       throw new MemberResourceError("invalid_request");
     }
     const source = body.source ? writableSource(tx, actor, body.source) : undefined;
-    return createDiaryEntry(tx, clock, actor, { ...date, source, text: body.text, catAllowed: body.cat_allowed }).id;
+    return createDiaryEntry(tx, clock, actor, {
+      ...date, source, text: body.text, catAllowed: body.cat_allowed,
+      ...(body.visibility !== undefined ? { visibility: body.visibility } : {}),
+    }).id;
   }, diaryProjection, 201));
   app.patch("/diary/:id", auth, write(edit.extend({ text: diaryText }), "entry", (tx, actor, c, body) => {
     const id = idParam(c);

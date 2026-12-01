@@ -8,7 +8,7 @@ import { PEER_DELIVERY_QUEUE } from "../peer-behavior/index.ts";
 import type { Component, HostContext } from "../runtime/index.ts";
 import {
   ConversationNotFoundError, findMemberMessage, getConversation, IdempotencyConflictError,
-  memberMessageResponse, NotPublisherError, publishMemberMessage, sendMessage,
+  InvalidChatRequestError, memberMessageResponse, NotPublisherError, publishMemberMessage, sendMessage,
 } from "../store/conversations.ts";
 import type { GroupReplyPolicy, MemberMessageInput } from "../store/conversations.ts";
 import {
@@ -93,9 +93,12 @@ export class GroupSends implements Component {
     this.timer = undefined;
   }
 
-  send(ctx: HostContext, actor: Actor, conversationId: string, content: Pick<MemberMessageInput, "clientMessageId" | "text">) {
+  send(ctx: HostContext, actor: Actor, conversationId: string, content: Pick<MemberMessageInput, "clientMessageId" | "text" | "visibility">) {
     const result = new ChatEvents(ctx).write((db, append) => db.transaction((tx) => {
       const conversation = getConversation(tx, actor, conversationId);
+      if (conversation.kind === "group" && content.visibility === "private") {
+        throw new InvalidChatRequestError("群聊消息不可设为仅自己可见");
+      }
       if (conversation.kind === "direct" || ctx.config.groupPublicationAuthority) {
         const sent = sendMessage(tx, ctx.clock, actor, conversationId, content, append, ctx.publication, this.groupReply, ctx.config);
         return { status: sent.created ? 201 as const : 200 as const, body: sent.body };

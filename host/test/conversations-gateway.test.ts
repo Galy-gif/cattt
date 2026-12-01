@@ -68,7 +68,7 @@ test("两监听提供同一对话契约：两单聊一群聊、作者幂等、40
         expect(result.message.author).toEqual({ kind: "member", member_id: memberIds[i]! });
         expect(result.message.text).toBe(String(i));
         expect(Object.keys(result.message).sort()).toEqual([
-          "id", "conversation_id", "cursor", "author", "text", "modality", "status", "client_message_id", "reply_to_message_id", "turn_id", "created_at",
+          "id", "conversation_id", "cursor", "author", "text", "modality", "status", "client_message_id", "reply_to_message_id", "turn_id", "visibility", "created_at",
         ].sort());
         const replay = await send();
         expect(replay.status).toBe(200);

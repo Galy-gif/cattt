@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@peculiar/x509": "1.12.3",
+    "@serenity-kit/opaque": "1.1.0",
     "drizzle-orm": "^0.45.2",
     "hono": "^4.13.7",
     "jose": "6.2.16",

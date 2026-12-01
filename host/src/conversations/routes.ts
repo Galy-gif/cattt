@@ -64,15 +64,26 @@ export function conversationRoutes(
     }
     getConversation(ctx.store.db, c.get("actor"), id.data);
     const body = z.object({
-      client_message_id: z.string().min(1).max(100), text: z.string().trim().min(1).max(4000),
+      client_message_id: z.string().min(1).max(100),
+      text: z.string().trim().min(1).max(4000),
+      visibility: z.enum(["private", "shared"]).optional(),
     }).strict().safeParse(await c.req.json().catch(() => null));
     if (!body.success) {
       return c.json(invalid, 400);
     }
-    const input = { clientMessageId: body.data.client_message_id, text: body.data.text };
+    const input = {
+      clientMessageId: body.data.client_message_id,
+      text: body.data.text,
+      ...(body.data.visibility !== undefined ? { visibility: body.data.visibility } : {}),
+    };
     if (groupSends) {
       const result = groupSends.send(ctx, c.get("actor"), id.data, input);
-      if (result.status === 201) captureYardChatTurn(ctx, c.get("actor"), result.body.turn, result.body.message);
+      if (result.status === 201) {
+        captureYardChatTurn(ctx, c.get("actor"), result.body.turn, result.body.message);
+        if (result.body.message.visibility === "shared") {
+          ctx.bus.publish("bridge:wake", { sourceMessageId: result.body.message.id });
+        }
+      }
       return c.json(result.body, result.status);
     }
     const result = events.write((db, append) => sendMessage(db, ctx.clock, c.get("actor"), id.data, input, append, ctx.publication, undefined, ctx.config));
@@ -80,6 +91,9 @@ export function conversationRoutes(
       captureYardChatTurn(ctx, c.get("actor"), result.body.turn, result.body.message);
       ctx.bus.publish("jobs:wake", { queue: MEMORY_EXTRACTION_QUEUE });
       ctx.bus.publish("inference:wake", { sourceMessageId: result.body.message.id });
+      if (result.body.message.visibility === "shared") {
+        ctx.bus.publish("bridge:wake", { sourceMessageId: result.body.message.id });
+      }
     }
     return c.json(result.body, result.created ? 201 : 200);
   });

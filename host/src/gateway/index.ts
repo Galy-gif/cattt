@@ -27,6 +27,10 @@ import type { GroupSends } from "../group-sends/index.ts";
 import { actorDto, memberProfile } from "../identity/dto.ts";
 import { startHostPeer } from "../runtime/peer.ts";
 import { relayRoutes } from "../relay/routes.ts";
+import { visibilityRoutes } from "../visibility/routes.ts";
+import { bridgeRoutes } from "../bridge/routes.ts";
+import { connectorRoutes } from "../connectors/routes.ts";
+import { entitlementRoutes } from "../entitlements/routes.ts";
 import type { PeerBehaviorChannel } from "../peer-behavior/index.ts";
 import type { PeerProtocol } from "../peer/index.ts";
 import { isPeerAddress } from "../peer/protocol.ts";
@@ -144,6 +148,10 @@ export class Gateway implements Component {
     app.route("/v2", mailboxRoutes(ctx));
     app.route("/v2", proactiveRoutes(ctx));
     app.route("/v2", pushRoutes(ctx));
+    app.route("/v2", visibilityRoutes(ctx));
+    app.route("/v2", bridgeRoutes(ctx, ctx.config.bridge));
+    app.route("/v2", connectorRoutes(ctx, ctx.config.connectors));
+    app.route("/v2", entitlementRoutes(ctx));
     if (ctx.config.relay) app.route("/v2", relayRoutes(ctx, ctx.config.relay.peer));
     app.get("/v2/healthz", (c) => c.json({ ok: true, host_id: ctx.hostId, protocol_version: 1 }));
     app.get("/v2/me", auth, (c) => {
@@ -165,7 +173,15 @@ export class Gateway implements Component {
     loopback.notFound((c) => c.json({ error: { code: "not_found", message: "未找到接口" } }, 404));
     const lanEnabled = this.options.lanPort !== undefined || lanPort !== 0;
     const bindLan = (port: number) => Bun.serve({
-      hostname: "0.0.0.0", port, idleTimeout: 0, tls: identity.serverOptions(), fetch: app.fetch,
+      hostname: "::", port, idleTimeout: 0, tls: identity.serverOptions(),
+      fetch: (request, server) => {
+        if (this.peerService && new URL(request.url).pathname.startsWith("/mac-pairing/")) {
+          if (maintenance()) return unavailable();
+          const address = server.requestIP(request)?.address;
+          return this.peerService.pairing.fetch(request, { address });
+        }
+        return app.fetch(request);
+      },
     });
     const report = (error: unknown) => {
       try {
@@ -180,9 +196,11 @@ export class Gateway implements Component {
         if (!Number.isInteger(peerPort) || peerPort < 0 || peerPort > 65535) {
           throw new RangeError("Peer HTTPS 端口必须是 0 至 65535 的整数");
         }
-        const peerHostname = this.options.peerHostname ?? "0.0.0.0";
+        const peerHostname = this.options.peerHostname ?? "::";
         this.peerService = await startHostPeer(ctx, {
           port: peerPort, hostname: peerHostname, storage: blobs,
+          lanPort: () => this.lanPort,
+          lanHosts: () => identity.hosts(),
           advertisedHost: () => [peerHostname, ...identity.hosts()].find(isPeerAddress) ?? "localhost",
           handlers: this.options.peerBehavior ? {
             ...this.options.peerHandlers,

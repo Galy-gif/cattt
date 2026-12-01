@@ -5,6 +5,7 @@ import SwiftUI
 struct BunDesktopChatPanel: View {
     @ObservedObject var chat: DesktopV2Chat
     @State private var name = ""
+    @State private var showsConnectors = false
     let ready: Bool
     let status: String
 
@@ -26,9 +27,26 @@ struct BunDesktopChatPanel: View {
                     if let error = chat.error {
                         Text(error).font(.caption).foregroundStyle(CompanionPalette.accent)
                     }
+                    Button {
+                        showsConnectors = true
+                        Task { await chat.refreshConnectors() }
+                    } label: {
+                        Label("连接与工具", systemImage: "square.grid.2x2")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(CompanionPalette.secondary)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4)
+                            .background(CompanionPalette.page, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .help("管理可选的日历、邮箱与外部工具连接")
+                    .accessibilityIdentifier("desktop-connectors-button")
                 }
                 .padding(.horizontal, 18)
                 .padding(.top, 15)
+                .sheet(isPresented: $showsConnectors) {
+                    DesktopConnectorsSheet(chat: chat)
+                }
                 Picker("会话", selection: $chat.selected) {
                     ForEach(chat.conversations) { Text($0.title).tag($0.id) }
                 }
@@ -181,11 +199,17 @@ private struct DesktopV2ConversationView: View {
                         }
                         ForEach(messages) { message in
                             DesktopV2Bubble(author: chat.authorName(message.author), text: message.text,
-                                            mine: chat.isMine(message), note: message.status == "stopped" ? "已停止" : nil)
+                                            mine: chat.isMine(message), note: messageNote(message))
                                 .contextMenu {
                                     Button("复制内容") {
                                         NSPasteboard.general.clearContents()
                                         NSPasteboard.general.setString(message.text, forType: .string)
+                                    }
+                                    if conversation.kind == .direct, chat.isMine(message) {
+                                        let target: V2.Visibility = message.visibility == .shared ? .private : .shared
+                                        Button(target == .private ? "改为仅自己可见" : "改为可互通") {
+                                            Task { await chat.updateMessageVisibility(message, to: target) }
+                                        }
                                     }
                                     if message.author.kind == .member, active == nil, chat.mayControl(conversation) {
                                         Button("请团子重答") { Task { await chat.reply(message) } }
@@ -249,6 +273,64 @@ private struct DesktopV2ConversationView: View {
         let draft = Binding<String>(get: { chat.drafts[id, default: ""] }, set: { chat.drafts[id] = $0 })
         let text = draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines)
         return VStack(alignment: .leading, spacing: 7) {
+            if conversation.kind == .direct, let proposal = chat.bridgeProposals.first {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("要我悄悄跟 TA 提一句吗？")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(CompanionPalette.ink)
+                    Text(proposal.draftSummary)
+                        .font(.caption)
+                        .foregroundStyle(CompanionPalette.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 8) {
+                        Button("悄悄提一句") {
+                            Task { await chat.respondBridgeProposal(proposal, action: "confirm") }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .tint(CompanionPalette.accent)
+                        Button("先不用") {
+                            Task { await chat.respondBridgeProposal(proposal, action: "dismiss") }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(CompanionPalette.page, in: RoundedRectangle(cornerRadius: 10))
+                .accessibilityIdentifier("desktop-bridge-proposal")
+            }
+            if conversation.kind == .direct {
+                HStack(spacing: 8) {
+                    Button {
+                        chat.toggleDirectVisibility()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: chat.directVisibility == .shared ? "sparkles" : "lock.fill")
+                                .font(.caption2.weight(.semibold))
+                            Text(chat.directVisibility == .shared ? "可互通" : "仅自己")
+                                .font(.caption.weight(.medium))
+                        }
+                        .foregroundStyle(chat.directVisibility == .shared ? CompanionPalette.accent : CompanionPalette.secondary)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(
+                            chat.directVisibility == .shared
+                                ? CompanionPalette.accent.opacity(0.14)
+                                : CompanionPalette.page,
+                            in: Capsule()
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("desktop-visibility-toggle")
+                    Text(chat.directVisibility == .shared ? "团子可带入双方共享与轻桥接" : "仅留在你和团子的私密记忆")
+                        .font(.caption)
+                        .foregroundStyle(CompanionPalette.secondary)
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                }
+            }
             if let latestMine, active == nil, chat.mayControl(conversation) {
                 Button("让团子再回答一次") { Task { await chat.reply(latestMine) } }
                     .buttonStyle(.plain)
@@ -305,6 +387,15 @@ private struct DesktopV2ConversationView: View {
         .accessibilityLabel(title)
         .help(title)
     }
+
+    private func messageNote(_ message: V2.Message) -> String? {
+        var parts: [String] = []
+        if message.status == "stopped" { parts.append("已停止") }
+        if conversation.kind == .direct, chat.isMine(message), let visibility = message.visibility {
+            parts.append(visibility == .shared ? "可互通" : "仅自己")
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
 }
 
 private struct DesktopV2Bubble: View {
@@ -331,5 +422,200 @@ private struct DesktopV2Bubble: View {
             .background(mine ? CompanionPalette.userBubble : CompanionPalette.page, in: RoundedRectangle(cornerRadius: 14))
             if !mine { Spacer(minLength: 20) }
         }
+    }
+}
+
+private struct DesktopConnectorsSheet: View {
+    @ObservedObject var chat: DesktopV2Chat
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("连接与工具")
+                        .font(.headline)
+                        .foregroundStyle(CompanionPalette.ink)
+                    Text("按需连接，完全可选；一个不连也能完整使用团子。")
+                        .font(.caption)
+                        .foregroundStyle(CompanionPalette.secondary)
+                }
+                Spacer()
+                Button("完成") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+            }
+            .padding(16)
+            Divider()
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    if let notice = chat.connectorNotice {
+                        Text(notice)
+                            .font(.caption)
+                            .foregroundStyle(CompanionPalette.accent)
+                            .padding(10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(CompanionPalette.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+                    }
+
+                    if let overview = chat.connectorOverview {
+                        if !overview.writeProposals.isEmpty {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text("待确认的日程更新")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(CompanionPalette.ink)
+                                ForEach(overview.writeProposals) { proposal in
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        Text(proposal.title).font(.callout.weight(.medium)).foregroundStyle(CompanionPalette.ink)
+                                        HStack(spacing: 8) {
+                                            Button("确认写入日历") {
+                                                Task { await chat.respondConnectorWriteProposal(proposal, action: "confirm") }
+                                            }
+                                            .buttonStyle(.borderedProminent)
+                                            .controlSize(.small)
+                                            .tint(CompanionPalette.accent)
+                                            Button("暂不写入") {
+                                                Task { await chat.respondConnectorWriteProposal(proposal, action: "dismiss") }
+                                            }
+                                            .buttonStyle(.bordered)
+                                            .controlSize(.small)
+                                        }
+                                    }
+                                    .padding(10)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(CompanionPalette.page, in: RoundedRectangle(cornerRadius: 10))
+                                }
+                            }
+                        }
+
+                        if let mcpProposals = overview.mcpProposals, !mcpProposals.isEmpty {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text("待确认的外部工具写入")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(CompanionPalette.ink)
+                                ForEach(mcpProposals) { proposal in
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        Text("\(proposal.toolName) · \(proposal.summary)")
+                                            .font(.callout.weight(.medium))
+                                            .foregroundStyle(CompanionPalette.ink)
+                                        HStack(spacing: 8) {
+                                            Button("确认执行") {
+                                                Task { await chat.respondMcpToolProposal(proposal, action: "confirm") }
+                                            }
+                                            .buttonStyle(.borderedProminent)
+                                            .controlSize(.small)
+                                            .tint(CompanionPalette.accent)
+                                            Button("取消") {
+                                                Task { await chat.respondMcpToolProposal(proposal, action: "dismiss") }
+                                            }
+                                            .buttonStyle(.bordered)
+                                            .controlSize(.small)
+                                        }
+                                    }
+                                    .padding(10)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(CompanionPalette.page, in: RoundedRectangle(cornerRadius: 10))
+                                }
+                            }
+                        }
+
+                        if !overview.accounts.isEmpty {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text("已添加的连接")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(CompanionPalette.ink)
+                                ForEach(overview.accounts) { account in
+                                    VStack(alignment: .leading, spacing: 8) {
+                                        HStack {
+                                            Text(account.displayName)
+                                                .font(.callout.weight(.semibold))
+                                                .foregroundStyle(CompanionPalette.ink)
+                                            Spacer()
+                                            Text(account.visibilityMode.label)
+                                                .font(.caption)
+                                                .foregroundStyle(CompanionPalette.accent)
+                                        }
+                                        HStack(spacing: 8) {
+                                            Picker("可见范围", selection: Binding(
+                                                get: { account.visibilityMode },
+                                                set: { mode in Task { await chat.updateConnectorVisibility(account, to: mode) } }
+                                            )) {
+                                                ForEach(V2.ConnectorVisibilityMode.allCases) { mode in
+                                                    Text(mode.label).tag(mode)
+                                                }
+                                            }
+                                            .labelsHidden()
+                                            .pickerStyle(.menu)
+                                            .frame(maxWidth: 140)
+
+                                            Button("立即同步") {
+                                                Task { await chat.syncConnector(account) }
+                                            }
+                                            .controlSize(.small)
+                                            .disabled(chat.connectorBusy)
+
+                                            Spacer()
+                                            Button("断开", role: .destructive) {
+                                                Task { await chat.removeConnector(account) }
+                                            }
+                                            .controlSize(.small)
+                                            .disabled(chat.connectorBusy)
+                                        }
+                                    }
+                                    .padding(12)
+                                    .background(CompanionPalette.page, in: RoundedRectangle(cornerRadius: 12))
+                                }
+                            }
+                        }
+
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("可选连接目录")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(CompanionPalette.ink)
+                            ForEach(overview.catalog) { item in
+                                HStack(alignment: .top, spacing: 10) {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        HStack(spacing: 6) {
+                                            Text(item.title)
+                                                .font(.callout.weight(.medium))
+                                                .foregroundStyle(CompanionPalette.ink)
+                                            if item.stage != "available" {
+                                                Text("后续开放")
+                                                    .font(.caption2)
+                                                    .foregroundStyle(CompanionPalette.secondary)
+                                                    .padding(.horizontal, 6)
+                                                    .padding(.vertical, 2)
+                                                    .background(CompanionPalette.panel, in: Capsule())
+                                            }
+                                        }
+                                        Text(item.description)
+                                            .font(.caption)
+                                            .foregroundStyle(CompanionPalette.secondary)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                    Spacer(minLength: 8)
+                                    if item.stage == "available" {
+                                        Button("添加") {
+                                            Task { await chat.enableConnector(kind: item.kind, displayName: item.title) }
+                                        }
+                                        .controlSize(.small)
+                                        .disabled(chat.connectorBusy)
+                                    }
+                                }
+                                .padding(12)
+                                .background(CompanionPalette.page, in: RoundedRectangle(cornerRadius: 12))
+                            }
+                        }
+                    } else {
+                        ProgressView("正在读取连接设置…")
+                            .frame(maxWidth: .infinity, minHeight: 160)
+                    }
+                }
+                .padding(16)
+            }
+        }
+        .frame(width: 480, height: 520)
+        .background(CompanionPalette.panel)
+        .task { await chat.refreshConnectors() }
     }
 }

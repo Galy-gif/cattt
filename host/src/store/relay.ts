@@ -75,6 +75,9 @@ export function reviewRelayMandate(db: Reader, mandate: Mandate): RelayReview {
     || !scope?.participantMemberIds.includes(sourceMemberId)) {
     return { reason: "source_unavailable" } as const;
   }
+  if (source.visibility === "private") {
+    return { reason: "relay_not_allowed" } as const;
+  }
   if (targetMemberId === sourceMemberId || recipient?.homeHostId !== targetHostId) {
     return { reason: "target_unavailable" } as const;
   }

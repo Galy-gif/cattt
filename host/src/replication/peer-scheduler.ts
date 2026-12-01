@@ -7,7 +7,7 @@ import { typedPeerTransport } from "./peer-http.ts";
 import { createPeerPullClient } from "./peer-pull.ts";
 
 const POLL_MS = 5_000;
-const MAX_BACKOFF_MS = 60_000;
+const MAX_BACKOFF_MS = 30_000;
 const FIRST_RETRY_MS = 2_000;
 
 type ActiveStatus = "pending" | "pulling" | "caught_up" | "waiting" | "unavailable" | "upgrade_required" | "error";
@@ -91,7 +91,7 @@ export function createPeerPullScheduler(
         return;
       }
       state.status = result.reason === "retry_exhausted" ? "unavailable" : "error";
-      schedule(backoffMs);
+      schedule(Math.round(backoffMs * (0.8 + Math.random() * 0.2)));
       backoffMs = Math.min(backoffMs * 2, MAX_BACKOFF_MS);
     }
     schedule(0);

@@ -16,6 +16,7 @@ export const diaryEntries = sqliteTable("diary_entries", {
   localDay: text("local_day").notNull(),
   timeZone: text("time_zone").notNull(),
   catAllowed: integer("cat_allowed", { mode: "boolean" }).notNull().default(false),
+  visibility: text("visibility", { enum: ["private", "shared"] }).notNull().default("shared"),
 }, (table) => [
   index("diary_entries_household_owner_day").on(table.householdId, table.ownerMemberId, table.localDay),
   index("diary_entries_household_source_message").on(table.householdId, table.sourceMessageId),
@@ -23,4 +24,5 @@ export const diaryEntries = sqliteTable("diary_entries", {
     (${table.sourceMessageId} IS NULL AND ${table.sourceRevision} IS NULL)
     OR (${table.sourceMessageId} IS NOT NULL AND ${table.sourceRevision} IS NOT NULL AND ${table.sourceRevision} > 0)
   `),
+  check("diary_entries_visibility", sql`${table.visibility} IN ('private', 'shared')`),
 ]);

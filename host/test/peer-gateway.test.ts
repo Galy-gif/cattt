@@ -1,7 +1,8 @@
 import "reflect-metadata";
+import { Database } from "bun:sqlite";
 import { afterEach, expect, test } from "bun:test";
 import { request } from "node:https";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync, cpSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Gateway } from "../src/gateway/index.ts";
@@ -31,7 +32,7 @@ async function launch(dir: string, name: string, peerProtocol?: PeerProtocol) {
     lanPort: 0,
     tls: { ips: () => [], hostname: name },
     peerPort: 0,
-    peerHostname: "127.0.0.1",
+    peerHostname: "::",
     peerProtocol,
     peerHandlers: {
       changes: (request, actor) => Response.json({ ...actor, range: request.headers.get("range") }),
@@ -179,6 +180,64 @@ test("陌生宿主、未经确认的指纹与非空家庭无法加入", async ()
   expect(bHost.ctx.householdId).toBe(b.household_id);
 });
 
+test("只用八位码完成双宿主认证和入组，同码无法替换为另一台 Mac", async () => {
+  const a = await host("甲");
+  const b = await host("乙");
+  const c = await host("丙");
+  const before = await b.descriptor();
+  const authority = await a.descriptor();
+  const offerPath = "/mac-pairing/offer";
+  const connectPath = "/mac-pairing/connect";
+  const phone = issueTestDevice(a.ctx);
+  const endpoint = { host: "127.0.0.1", port: a.gateway.lanPort };
+
+  const offer = await a.admin(offerPath, "POST");
+  expect(offer.status, await offer.clone().text()).toBe(200);
+  const { code, offer: offerId } = await offer.json() as { code: string; offer: string };
+  const wrongCode = `AAAA-${code.slice(-4) === "AAAA" ? "BBBB" : "AAAA"}`;
+  expect((await b.admin(connectPath, "POST", { ...endpoint, code: wrongCode })).status).toBe(401);
+  expect((await b.descriptor()).household_id).toBe(before.household_id);
+  expect((await (await a.admin("/peers")).json()).peers).toEqual([]);
+
+  const connect = (host: TestHost) => host.admin(connectPath, "POST", { ...endpoint, code });
+  const results = await Promise.all([connect(b), connect(c)]);
+  expect(results.map((response) => response.status).sort()).toEqual([200, 401]);
+  const winner = results[0]!.ok ? b : c;
+  const other = winner === b ? c : b;
+  const joined = await winner.descriptor();
+  expect(joined.household_id).toBe(authority.household_id);
+  if (winner === b) expect(joined.host_id).toBe(before.host_id);
+  for (const [host, peerID] of [[a, joined.host_id], [winner, authority.host_id]] as const) {
+    expect((await (await host.admin("/peers")).json()).peers).toEqual([
+      expect.objectContaining({ host_id: peerID, status: "paired", access: "read_write" }),
+    ]);
+  }
+  expect((await connect(other)).status).toBe(401);
+  let members = [];
+  for (let attempt = 0; attempt < 50 && members.length === 0; attempt++) {
+    members = (await (await winner.admin("/members")).json()).members;
+    if (members.length === 0) await Bun.sleep(50);
+  }
+  expect(members).toEqual([expect.objectContaining({ home_host_id: authority.host_id })]);
+  expect((await winner.admin("/invites", "POST", { display_name: "第二位成员" })).status).toBe(200);
+  const cancel = await a.admin(offerPath, "POST");
+  const replacement = await cancel.json() as { code: string; offer: string };
+  await a.admin(`${offerPath}/${offerId}`, "DELETE");
+  expect((await a.admin(`${offerPath}/${replacement.offer}`, "DELETE")).status).toBe(200);
+  expect((await other.admin(connectPath, "POST", { ...endpoint, code: replacement.code })).status).toBe(401);
+  const phoneStillPaired = await fetch(`https://127.0.0.1:${a.gateway.lanPort}/v2/me`, {
+    headers: { authorization: `Bearer ${phone.token}` },
+    tls: { ca: readFileSync(join(a.dir, "tls/ca.crt"), "utf8") },
+  });
+  expect(phoneStillPaired.status).toBe(200);
+
+  issueTestDevice(other.ctx);
+  const next = await (await a.admin(offerPath, "POST")).json() as { code: string };
+  const cannotJoin = await other.admin(connectPath, "POST", { ...endpoint, code: next.code });
+  expect(cannotJoin.status, await cannotJoin.clone().text()).toBe(409);
+  expect((await (await a.admin("/peers")).json()).peers).toHaveLength(1);
+});
+
 test("暂停拉取只阻断本机复制请求，不阻断对端拉取或行为投递", async () => {
   const aHost = await host("甲");
   const bHost = await host("乙");
@@ -260,4 +319,86 @@ test("本机证书轮换后双方须重新确认，旧指纹无法继续访问",
   expect((await bHost.admin("/peers/connect", "POST", approved(a))).status).toBe(200);
   await expect(rawPeer(a, "/peer/changes", oldB)).rejects.toThrow();
   expect((await bHost.gateway.peerTransport!.request(a.host_id, "changes")).ok).toBe(true);
+});
+
+test("多个发现会话与多地址仅用匹配码入组，可信地址更新拒绝伪装与撤销对端", async () => {
+  const a = await host("甲");
+  const b = await host("乙");
+  const c = await host("丙");
+  issueTestDevice(a.ctx);
+  issueTestDevice(c.ctx);
+  const aOffer = await (await a.admin("/mac-pairing/offer", "POST")).json();
+  const cOffer = await (await c.admin("/mac-pairing/offer", "POST")).json();
+  const response = await b.admin("/mac-pairing/connect", "POST", {
+    code: ` ${aOffer.code.toLowerCase().replace("-", " - ")} `,
+    candidates: [
+      { id: cOffer.offer, addresses: [{ host: "127.0.0.1", port: c.gateway.lanPort }] },
+      { id: aOffer.offer, addresses: [{ host: "127.0.0.1", port: 1 }, { host: "::1", port: a.gateway.lanPort }] },
+    ],
+  });
+  expect(response.status, await response.clone().text()).toBe(200);
+  expect((await (await c.admin("/peers")).json()).peers).toHaveLength(0);
+  const aID = await a.descriptor();
+  const cID = await c.descriptor();
+  const path = `/peers/${aID.host_id}/address`;
+  expect((await b.admin(path, "POST", cID.address)).status).toBe(502);
+  expect((await b.admin(path, "POST", aID.address)).status).toBe(200);
+  expect((await (await b.admin("/peers")).json()).peers[0].address).toEqual(aID.address);
+  await b.admin(`/peers/${aID.host_id}`, "DELETE");
+  expect((await b.admin(path, "POST", aID.address)).status).toBe(404);
+});
+
+test("认证完成的恢复记录跨双方重启重放，重复回复只保留一份家庭和信任", async () => {
+  const a = await host("甲");
+  const b = await host("乙");
+  issueTestDevice(a.ctx);
+  const pristine = b.ctx.store.raw.serialize();
+  const original = await b.descriptor();
+  const originalAuthority = await a.descriptor();
+  // Capture the real encrypted journal immediately before /finish is sent.
+  b.ctx.store.raw.exec(`CREATE TABLE recovery_capture (value TEXT);
+    CREATE TRIGGER capture_pairing BEFORE INSERT ON host_meta
+    WHEN NEW.key = 'mac_pairing_recovery' AND NEW.value != ''
+    BEGIN INSERT INTO recovery_capture VALUES (NEW.value); END;`);
+  const offer = await (await a.admin("/mac-pairing/offer", "POST")).json();
+  expect((await b.admin("/mac-pairing/connect", "POST", {
+    code: offer.code, host: "127.0.0.1", port: a.gateway.lanPort,
+  })).status).toBe(200);
+  const saved = b.ctx.store.raw.query("SELECT value FROM recovery_capture LIMIT 1").get() as { value: string };
+  expect(saved.value).toBeTruthy();
+  expect(saved.value).not.toContain(offer.code);
+  b.ctx.store.raw.query("UPDATE host_meta SET value = ? WHERE key = 'mac_pairing_recovery'").run(saved.value);
+  const before = await b.descriptor();
+  const oldLanPort = a.gateway.lanPort!;
+  // Restore the issuer to its durable state immediately after approval, before /peer/hello.
+  a.ctx.store.raw.query("UPDATE peers SET confirmed_at = NULL, confirmed_local_fingerprint = NULL, join_prepared_at = NULL, join_from_household_id = ? WHERE host_id = ?")
+    .run(original.household_id, original.host_id);
+  await a.ctx.stop();
+  await b.ctx.stop();
+  // Relaunch the issuer on the recorded bootstrap port to simulate a lost /finish response.
+  const gateway = new Gateway({ lanPort: oldLanPort, peerPort: originalAuthority.address.port, peerHostname: "::" });
+  const ctx = await startHost({ dataDir: a.dir, port: 0 }, [gateway]);
+  cleanups.push(ctx.stop);
+  // Recreate a crash before B receives /finish, retaining only its encrypted journal.
+  const restoredDir = mkdtempSync(join(tmpdir(), "cattt-pairing-recovery-"));
+  cleanups.push(() => rmSync(restoredDir, { recursive: true, force: true }));
+  cpSync(b.dir, restoredDir, { recursive: true });
+  rmSync(join(restoredDir, "cattt.db-wal"), { force: true });
+  rmSync(join(restoredDir, "cattt.db-shm"), { force: true });
+  writeFileSync(join(restoredDir, "cattt.db"), pristine);
+  const restored = new Database(join(restoredDir, "cattt.db"));
+  restored.query("INSERT INTO host_meta (key, value) VALUES ('mac_pairing_recovery', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(saved.value);
+  restored.close();
+  const restarted = await launch(restoredDir, "乙");
+  expect((await restarted.descriptor()).household_id).toBe(original.household_id);
+  expect((await restarted.admin("/mac-pairing/resume", "POST")).status).toBe(200);
+  expect((await restarted.admin("/mac-pairing/resume", "POST")).status).toBe(404);
+  expect((await restarted.descriptor()).household_id).toBe(before.household_id);
+  expect((await (await restarted.admin("/peers")).json()).peers).toHaveLength(1);
+  expect(getHostMeta(ctx.store.db, "mac_pairing_completed")).toBeTruthy();
+  const fresh = await fetch(`http://127.0.0.1:${gateway.port}/host/peer-identity`, {
+    headers: { authorization: `Bearer ${a.token}` },
+  }).then(r => r.json()) as PeerDescriptor;
+  expect((await restarted.admin(`/peers/${fresh.host_id}/address`, "POST", fresh.address)).status).toBe(200);
+  expect((await (await restarted.admin("/peers")).json()).peers[0].status).toBe("paired");
 });

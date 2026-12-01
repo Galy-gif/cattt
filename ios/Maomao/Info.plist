@@ -24,6 +24,8 @@
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>仅在你主动开启系统日历连接后读取白名单日程与写入确认后的共同安排。</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>连接家里电脑上的团子，在同一个局域网里聊天和同步日记。</string>
 </dict>

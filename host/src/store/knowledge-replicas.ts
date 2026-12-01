@@ -78,6 +78,8 @@ const memory = defineReplicationAdapter("memory", z.strictObject({
   predicate: text,
   value: text,
   correctsPrevious: z.boolean(),
+  visibility: z.enum(["private", "shared"]).default("shared"),
+  sharingTier: z.enum(["raw", "redacted", "shared_fact"]).default("shared_fact"),
   dependencies: z.array(dependencySchema),
 }), {
   read(tx, id) {
@@ -85,7 +87,9 @@ const memory = defineReplicationAdapter("memory", z.strictObject({
     return row && projectMemoryReplica(tx, row);
   },
   snapshotRows: (tx, source, limit) => tx.select().from(memories).where(and(
-    eq(memories.householdId, source.householdId), eq(memories.originHostId, source.sourceHostId),
+    eq(memories.householdId, source.householdId),
+    eq(memories.originHostId, source.sourceHostId),
+    eq(memories.visibility, "shared"),
   )).orderBy(asc(memories.id)).limit(limit).all().map((row) => projectMemoryReplica(tx, row)),
   write(tx, { dependencies, ...row }) {
     tx.insert(memories).values(row).onConflictDoUpdate({ target: memories.id, set: row }).run();
@@ -176,10 +180,13 @@ const diary = defineReplicationAdapter("diary_entry", z.strictObject({
   localDay: z.iso.date(),
   timeZone: z.string().min(1),
   catAllowed: z.boolean(),
+  visibility: z.enum(["private", "shared"]).default("shared"),
 }), {
   read: (tx, id) => tx.select().from(diaryEntries).where(eq(diaryEntries.id, id)).get(),
   snapshotRows: (tx, source, limit) => tx.select().from(diaryEntries).where(and(
-    eq(diaryEntries.householdId, source.householdId), eq(diaryEntries.originHostId, source.sourceHostId),
+    eq(diaryEntries.householdId, source.householdId),
+    eq(diaryEntries.originHostId, source.sourceHostId),
+    eq(diaryEntries.visibility, "shared"),
   )).orderBy(asc(diaryEntries.id)).limit(limit).all(),
   write: (tx, row) => { tx.insert(diaryEntries).values(row).onConflictDoUpdate({ target: diaryEntries.id, set: row }).run(); },
   authorize(tx, source, row) {

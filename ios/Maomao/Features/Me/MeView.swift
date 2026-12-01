@@ -6,6 +6,7 @@ struct MeView: View {
     @EnvironmentObject private var store: AppStore
 
     @State private var showsAgreements = false
+    @State private var showsConnectors = false
     @State private var confirmsUnpair = false
 
     var body: some View {
@@ -18,6 +19,7 @@ struct MeView: View {
                     howWeGetAlong
                     whatItRemembers
                     if store.v2Work != nil || store.backend.isRemote { agreements }
+                    if store.v2Chat != nil { connectorsSection }
                     if store.v2Chat == nil && store.backend.isRemote { proactiveSettings }
                     settings
                 }
@@ -36,6 +38,11 @@ struct MeView: View {
         .sheet(isPresented: $showsAgreements) {
             if let work = store.v2Work { V2AgreementsView(work: work) }
             else { AgreementsView().environmentObject(store) }
+        }
+        .sheet(isPresented: $showsConnectors) {
+            if let chat = store.v2Chat {
+                V2ConnectorsSheet(connection: chat.connection)
+            }
         }
         .sheet(isPresented: $store.showsMemoryControls) {
             if let resources = store.v2Chat?.resources { V2MemoryCenterView(resources: resources) }
@@ -211,6 +218,20 @@ struct MeView: View {
                     memoryRow(icon: { Icons.clock(color: Palette.ink3) }, title: "约定与托付", count: "查看 ›")
                 }.buttonStyle(.plain)
             }
+        }
+    }
+
+    private var connectorsSection: some View {
+        VStack(alignment: .leading, spacing: 11) {
+            SectionTitle(text: "连接与工具")
+            ListContainer {
+                Button { showsConnectors = true } label: {
+                    memoryRow(icon: { Image(systemName: "calendar").foregroundStyle(Palette.ink3) }, title: "日历、邮箱与外部工具", count: "可选 ›")
+                }.buttonStyle(.plain)
+            }
+            Text("按需连接，一个不连也能完整使用。")
+                .font(Typo.sans(12))
+                .foregroundStyle(Palette.ink4)
         }
     }
 

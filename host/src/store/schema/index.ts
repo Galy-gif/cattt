@@ -76,3 +76,14 @@ export * from "./push.ts";
 export { modelCalls } from "./model-calls.ts";
 export * from "./world.ts";
 export * from "./cat-facts.ts";
+export { memberVisibilityPreferences, visibilityRevocations } from "./visibility.ts";
+export { bridgeDirectDeliveries, bridgeProposals } from "./bridge.ts";
+export {
+  connectorAccounts,
+  connectorConflicts,
+  connectorRawItems,
+  connectorSignals,
+  connectorWriteProposals,
+  mcpToolProposals,
+} from "./connectors.ts";
+export { householdEntitlements, memberByokSecrets } from "./entitlements.ts";

@@ -50,9 +50,11 @@ export async function runChat(item: EvalCase, mode: EvalMode, trace: ModelCallTr
       const owner = actor(scope.member ?? item.input.sender);
       return listConversations(db, owner).find((row) => row.kind === scope.kind)!.id;
     };
-    const send = (sender: string, text: string, conversationId: string) => {
+    const send = (sender: string, text: string, conversationId: string, visibility?: "private" | "shared") => {
       clock.advance(1000);
-      return sendMessage(db, clock, actor(sender), conversationId, { clientMessageId: uuidv7(clock), text }).body.message;
+      return sendMessage(db, clock, actor(sender), conversationId, {
+        clientMessageId: uuidv7(clock), text, ...(visibility ? { visibility } : {}),
+      }).body.message;
     };
     const source = (message: Message) => {
       if (message.author.kind !== "member") throw new Error("记忆来源须为成员");
@@ -60,7 +62,7 @@ export async function runChat(item: EvalCase, mode: EvalMode, trace: ModelCallTr
     };
     const saved = new Map<string, Memory>();
     for (const memory of item.setup.memories) {
-      const original = send(memory.source, memory.source_text, scopeId({ kind: "direct", member: memory.source }));
+      const original = send(memory.source, memory.source_text, scopeId({ kind: "direct", member: memory.source }), memory.visibility);
       const input = { ...source(original), subjectMemberId: memory.subject === null ? null : actor(memory.subject).memberId,
         fingerprint: memory.predicate, predicate: memory.predicate, value: memory.value };
       const previous = memory.replaces ? saved.get(memory.replaces) : undefined;

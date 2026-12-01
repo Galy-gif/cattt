@@ -36,6 +36,8 @@ export const memories = sqliteTable("memories", {
   predicate: text("predicate").notNull(),
   value: text("value").notNull(),
   correctsPrevious: integer("corrects_previous", { mode: "boolean" }).notNull().default(false),
+  visibility: text("visibility", { enum: ["private", "shared"] }).notNull().default("shared"),
+  sharingTier: text("sharing_tier", { enum: ["raw", "redacted", "shared_fact"] }).notNull().default("shared_fact"),
 }, (table) => [
   uniqueIndex("memories_source_fact").on(table.sourceMessageId, table.sourceRevision, table.subjectMemberId, table.fingerprint),
   uniqueIndex("memories_source_household_fact").on(table.sourceMessageId, table.sourceRevision, table.fingerprint)
@@ -43,6 +45,8 @@ export const memories = sqliteTable("memories", {
   index("memories_household_subject").on(table.householdId, table.subjectMemberId),
   index("memories_household_source_member").on(table.householdId, table.sourceMemberId),
   check("memories_source_revision", sql`${table.sourceRevision} > 0`),
+  check("memories_visibility", sql`${table.visibility} IN ('private', 'shared')`),
+  check("memories_sharing_tier", sql`${table.sharingTier} IN ('raw', 'redacted', 'shared_fact')`),
 ]);
 
 export const memoryBlocks = sqliteTable("memory_blocks", {

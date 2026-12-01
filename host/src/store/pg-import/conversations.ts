@@ -92,6 +92,7 @@ export function importConversation(ctx: ImportContext) {
       historyContextBlocked: authorMemberId === null && row.context_allowed !== true,
       turnId: turn && replyTo ? ctx.id("turn", turn.key, millis(turn.data.created_at)) : null,
       publicationEpoch: null,
+      visibility: "shared",
     };
     const inserted = tx.insert(messages).values(target).returning().get()!;
     messageMap.set(legacy.key, { legacy, target: inserted });

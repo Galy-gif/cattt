@@ -1,10 +1,15 @@
+import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
 import { parseHlc } from "../clock/index.ts";
 import { CertificateError, initializePeerIdentity, validatePeerCertificates } from "../identity/peer-tls.ts";
 import type { HostContext } from "../runtime/index.ts";
-import { getHousehold } from "../store/identity.ts";
+import { getHostMeta, setHostMeta } from "../store/host-meta.ts";
+import { and, eq, isNull } from "drizzle-orm";
+import { hosts } from "../store/schema/identity.ts";
+import { peers as peerTable } from "../store/schema/peers.ts";
+import { getHousehold, listMembers } from "../store/identity.ts";
 import {
   approvePeer, confirmPeer, getPeer, joinPeerHousehold, listPeers, peerForCertificate,
   PeerHouseholdConflict, preparePeerJoin, requirePristineHousehold, revokePeer, setPeerPullPaused,
@@ -14,9 +19,10 @@ import { listenPeerHttps, requestPeerHttps } from "./https.ts";
 import type { PeerRequestOptions } from "./https.ts";
 import {
   DEFAULT_PEER_PROTOCOL, PEER_VERSION_HEADER, peerAccess, peerDescriptor, peerFingerprint,
-  peerHelloReply, peerHelloRequest, peerHostId, peerOperations, PeerProtocolError, peerVersion,
+  peerHelloReply, peerHelloRequest, peerHostId, isPeerAddress, peerOperations, PeerProtocolError, peerVersion,
 } from "./protocol.ts";
 import type { PeerActor, PeerDescriptor, PeerHandlers, PeerHello, PeerOperation, PeerProtocol } from "./protocol.ts";
+import { macPairing } from "./mac-pairing.ts";
 
 export type { PeerActor, PeerHandlers, PeerOperation, PeerProtocol } from "./protocol.ts";
 export type { PeerRequestOptions } from "./https.ts";
@@ -62,6 +68,8 @@ export async function startPeerService(ctx: HostContext, options: {
   advertisedHost: () => string;
   configure(access: PeerServiceAccess): PeerServices;
   protocol?: PeerProtocol;
+  lanPort(): number | undefined;
+  lanHosts(): string[];
   report(error: unknown): void;
 }) {
   const { db } = ctx.store;
@@ -100,6 +108,7 @@ export async function startPeerService(ctx: HostContext, options: {
     const active = peer.revokedAt === null && isConfirmed(peer);
     const access = active ? peerAccess(protocol, peer.protocolVersion) ?? null : null;
     return {
+      display_name: db.select().from(hosts).where(eq(hosts.id, peer.hostId)).get()?.displayName ?? "另一台 Mac",
       host_id: peer.hostId, household_id: peer.householdId, fingerprint: peer.fingerprint,
       address: { host: peer.addressHost, port: peer.addressPort }, protocol_version: peer.protocolVersion,
       status: peer.revokedAt !== null ? "revoked" : active ? "paired" : "approved",
@@ -196,10 +205,10 @@ export async function startPeerService(ctx: HostContext, options: {
     };
   }
 
-  async function exchangeHello(peer: ReturnType<typeof verifiedApproval>, previousHouseholdId?: string) {
+  async function exchangeHello(peer: ReturnType<typeof verifiedApproval>, previousHouseholdId?: string, signal?: AbortSignal) {
     const local = identity.current();
     const response = await requestPeerHttps(local, peer, "POST", "/peer/hello", {
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json" }, signal,
       body: JSON.stringify({
         ...ownHello(), household_id: peer.householdId, join_from_household_id: previousHouseholdId,
       }),
@@ -234,9 +243,14 @@ export async function startPeerService(ctx: HostContext, options: {
     };
   }
   // The descriptor exchanged by admins is a strict schema. Expiry is a separate metadata field.
+  const localDescriptor = (): PeerDescriptor => {
+    const { expires_at: _, ...value } = descriptor();
+    return value;
+  };
   const descriptorResponse = () => {
-    const { expires_at, ...value } = descriptor();
-    return Response.json(value, { headers: { "x-cattt-peer-certificate-expires-at": String(expires_at) } });
+    return Response.json(localDescriptor(), {
+      headers: { "x-cattt-peer-certificate-expires-at": String(identity.current().expiresAt) },
+    });
   };
   admin.get("/peer-identity", descriptorResponse);
   admin.post("/peer-identity/rotate", async () => {
@@ -246,12 +260,7 @@ export async function startPeerService(ctx: HostContext, options: {
     return descriptorResponse();
   });
   admin.get("/peers", (c) => c.json({ peers: currentPeers().map(publicRecord) }));
-  admin.put("/peers/:id", limitBody(maxApprovalBytes), async (c) => {
-    const parsed = approval.extend({ allow_join: z.boolean().optional() }).safeParse(await c.req.json().catch(() => null));
-    if (!parsed.success || c.req.param("id") !== parsed.data.identity.host_id) {
-      return errorResponse("invalid_request", 400);
-    }
-    const input = parsed.data;
+  function approve(input: z.infer<typeof approval> & { allow_join?: boolean }) {
     const otherHousehold = input.identity.household_id !== ctx.householdId;
     if (otherHousehold && (!input.allow_join || getHousehold(db, ctx.householdId)?.originHostId !== ctx.hostId)) {
       return errorResponse("peer_household_conflict", 409);
@@ -260,14 +269,9 @@ export async function startPeerService(ctx: HostContext, options: {
     const saved = approvePeer(db, clock, peer);
     services?.onChange?.({ type: "updated" });
     listener.reload();
-    return c.json({ peer: publicRecord(saved) });
-  });
-  admin.post("/peers/connect", limitBody(maxApprovalBytes), async (c) => {
-    const parsed = approval.extend({ join_household: z.boolean().optional() }).safeParse(await c.req.json().catch(() => null));
-    if (!parsed.success) {
-      return errorResponse("invalid_request", 400);
-    }
-    const input = parsed.data;
+    return Response.json({ peer: publicRecord(saved) });
+  }
+  async function connect(input: z.infer<typeof approval> & { join_household?: boolean }) {
     const localHousehold = ctx.householdId;
     const otherHousehold = input.identity.household_id !== localHousehold;
     const remote = verifiedApproval(input, input.identity.household_id, null);
@@ -307,8 +311,103 @@ export async function startPeerService(ctx: HostContext, options: {
     if (paired) {
       services?.onChange?.({ type: "paired", hostId: paired.hostId });
     }
-    return paired ? c.json({ peer: publicRecord(paired) }) : errorResponse("peer_connection_failed", 502);
+    return paired ? Response.json({ peer: publicRecord(paired) }) : errorResponse("peer_connection_failed", 502);
+  }
+  admin.put("/peers/:id", limitBody(maxApprovalBytes), async (c) => {
+    const parsed = approval.extend({ allow_join: z.boolean().optional() }).safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success || c.req.param("id") !== parsed.data.identity.host_id) return errorResponse("invalid_request", 400);
+    return approve(parsed.data);
   });
+  admin.post("/peers/connect", limitBody(maxApprovalBytes), async (c) => {
+    const parsed = approval.extend({ join_household: z.boolean().optional() }).safeParse(await c.req.json().catch(() => null));
+    return parsed.success ? connect(parsed.data) : errorResponse("invalid_request", 400);
+  });
+  const rediscovering = new Set<string>();
+  admin.post("/peers/:id/address", limitBody(1024), async (c) => {
+    const id = c.req.param("id");
+    const parsed = z.strictObject({ host: z.string().refine(isPeerAddress), port: z.number().int().min(1).max(65535) })
+      .safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return errorResponse("invalid_request", 400);
+    const peer = getPeer(db, id);
+    if (!peer || peer.householdId !== ctx.householdId || peer.revokedAt !== null) return errorResponse("peer_not_active", 404);
+    if (rediscovering.has(id)) return errorResponse("mac_pairing_busy", 409);
+    rediscovering.add(id);
+    try {
+      const candidate = { ...peer, addressHost: parsed.data.host, addressPort: parsed.data.port };
+      const reply = await exchangeHello(candidate, undefined, AbortSignal.timeout(2500));
+      // An administrator may revoke or replace trust while the network request is in flight.
+      const saved = db.update(peerTable).set({ addressHost: candidate.addressHost, addressPort: candidate.addressPort })
+        .where(and(eq(peerTable.hostId, id), eq(peerTable.householdId, ctx.householdId),
+          eq(peerTable.fingerprint, peer.fingerprint), eq(peerTable.approvalId, peer.approvalId ?? ""),
+          isNull(peerTable.revokedAt))).returning().get();
+      if (!saved) return errorResponse("peer_not_active", 404);
+      confirmPeer(db, clock, saved, reply.protocol_version, identity.current().fingerprint);
+      services?.onChange?.({ type: "updated" });
+      return Response.json({ peer: publicRecord(getPeer(db, id)!) });
+    } catch { return errorResponse("peer_connection_failed", 502); }
+    finally { rediscovering.delete(id); }
+  });
+  // This short-lived local journal contains handshake secrets, encrypted with the existing
+  // device private key. It never enters the replicated business records.
+  function recoveryKey() { return createHash("sha256").update("cattt-mac-recovery-v1").update(identity.current().key).digest(); }
+  const pairing = macPairing({
+    readRecovery: () => {
+      const value = getHostMeta(db, "mac_pairing_recovery");
+      if (!value) return undefined;
+      try {
+        const bytes = Buffer.from(value, "base64");
+        const cipher = createDecipheriv("aes-256-gcm", recoveryKey(), bytes.subarray(0, 12));
+        cipher.setAuthTag(bytes.subarray(12, 28));
+        return JSON.parse(Buffer.concat([cipher.update(bytes.subarray(28)), cipher.final()]).toString());
+      } catch { return undefined; }
+    },
+    saveRecovery: (value) => {
+      if (!value) { setHostMeta(db, "mac_pairing_recovery", ""); return; }
+      const nonce = randomBytes(12);
+      const cipher = createCipheriv("aes-256-gcm", recoveryKey(), nonce);
+      const body = Buffer.concat([cipher.update(JSON.stringify(value)), cipher.final()]);
+      setHostMeta(db, "mac_pairing_recovery", Buffer.concat([nonce, cipher.getAuthTag(), body]).toString("base64"));
+    },
+    completed: () => {
+      const value = getHostMeta(db, "mac_pairing_completed");
+      return value ? JSON.parse(value) : undefined;
+    },
+    isApproved: (id) => {
+      const peer = getPeer(db, id);
+      return !!peer && peer.householdId === ctx.householdId && peer.revokedAt === null;
+    },
+    complete: (remote, value) => db.transaction(() => {
+      const result = approve({ identity: remote, confirmed_fingerprint: remote.fingerprint, allow_join: true });
+      if (result.ok) setHostMeta(db, "mac_pairing_completed", JSON.stringify(value));
+      return result;
+    }),
+    now: () => clock.wallMs(),
+    lanPort: options.lanPort,
+    lanHosts: options.lanHosts,
+    descriptor: localDescriptor,
+    canIssue: () => getHousehold(db, ctx.householdId)?.originHostId === ctx.hostId
+      && listMembers(db, ctx.householdId).length > 0,
+    prepareJoin: () => {
+      if (getHousehold(db, ctx.householdId)?.originHostId === ctx.hostId) {
+        requirePristineHousehold(db, ctx.hostId, ctx.householdId);
+      }
+    },
+    validateJoin: (remote) => {
+      if (getPeer(db, remote.host_id)?.revokedAt != null) return errorResponse("peer_not_active", 409);
+      if (remote.protocol_version !== protocol.version) return errorResponse("peer_protocol_unsupported", 409);
+      verifiedApproval({ identity: remote, confirmed_fingerprint: remote.fingerprint }, remote.household_id, null);
+      if (remote.household_id !== ctx.householdId) requirePristineHousehold(db, ctx.hostId, ctx.householdId);
+    },
+    connect: (remote) => {
+      const saved = getPeer(db, remote.host_id);
+      if (saved && saved.householdId === ctx.householdId && saved.fingerprint === remote.fingerprint
+        && saved.revokedAt === null && isConfirmed(saved)) {
+        return Promise.resolve(Response.json({ peer: publicRecord(saved) }));
+      }
+      return connect({ identity: remote, confirmed_fingerprint: remote.fingerprint, join_household: true });
+    },
+  });
+  admin.route("/mac-pairing", pairing.admin);
   admin.put("/peers/:id/sync", limitBody(256), async (c) => {
     const id = peerHostId.safeParse(c.req.param("id"));
     const body = z.strictObject({ paused: z.boolean() }).safeParse(await c.req.json().catch(() => null));
@@ -367,6 +466,7 @@ export async function startPeerService(ctx: HostContext, options: {
   };
   const activate = () => services?.onChange?.({ type: "activated" });
   const stop = async () => {
+    pairing.cancel();
     await Promise.all([services?.stop?.(), listener.stop()]);
   };
   try {
@@ -383,6 +483,6 @@ export async function startPeerService(ctx: HostContext, options: {
     throw error;
   }
   return {
-    admin, port: listener.port, transport, activate, stop,
+    admin, pairing: pairing.lan, port: listener.port, transport, activate, stop,
   };
 }

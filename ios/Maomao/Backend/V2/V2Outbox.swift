@@ -7,6 +7,7 @@ final class V2Outbox {
         let id: String
         let conversationID: String
         let text: String
+        var visibility: V2.Visibility? = nil
         // Absent on queues from the previous version, which may have posted already.
         var submissionStarted: Bool?
         var receipt: V2.PendingSend?
@@ -40,8 +41,8 @@ final class V2Outbox {
         }
     }
 
-    @discardableResult func enqueue(conversation: String, text: String, replacing id: String? = nil) throws -> Entry {
-        let entry = Entry(id: UUID().uuidString, conversationID: conversation, text: text, submissionStarted: false)
+    @discardableResult func enqueue(conversation: String, text: String, visibility: V2.Visibility? = nil, replacing id: String? = nil) throws -> Entry {
+        let entry = Entry(id: UUID().uuidString, conversationID: conversation, text: text, visibility: visibility, submissionStarted: false)
         var next = entries
         if let id, let index = next.firstIndex(where: { $0.id == id }) { next[index] = entry }
         else { next.append(entry) }

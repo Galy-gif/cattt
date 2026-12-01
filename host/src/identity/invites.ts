@@ -2,6 +2,8 @@ import { Hono } from "hono";
 import { z } from "zod";
 import type { HostContext } from "../runtime/index.ts";
 import type { PeerTransport } from "../peer/index.ts";
+import { findGroup } from "../store/conversation-lifecycle.ts";
+import { getPeerCursor } from "../store/replication.ts";
 import { normalizeCode } from "../store/codes.ts";
 import { getHousehold, listMembers, MemberLimitError, removeMember } from "../store/identity.ts";
 import {
@@ -92,6 +94,10 @@ export function memberInviteRoutes(
         host_id: ctx.hostId,
         household: { id: household.id, name: household.name, origin_host_id: household.originHostId },
         members: listMembers(ctx.store.db, household.id).map(memberProfile),
+        sync_ready: household.originHostId === ctx.hostId || (
+          listMembers(ctx.store.db, household.id).length > 0
+          && findGroup(ctx.store.db, household.id)?.deletedAt === null
+          && !!getPeerCursor(ctx.store.db, household.originHostId)),
         max_members: ctx.config.maxMembers,
       });
     });

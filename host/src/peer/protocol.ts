@@ -1,4 +1,4 @@
-import { isIPv4 } from "node:net";
+import { isIPv4, isIPv6 } from "node:net";
 import { z } from "zod";
 
 export const PEER_VERSION_HEADER = "x-cattt-peer-version";
@@ -50,6 +50,11 @@ const pem = z.string().min(1).max(8192);
 export function isPeerAddress(host: string): boolean {
   if (host === "localhost" || /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+local$/i.test(host)) {
     return host.length <= 253;
+  }
+  const [ipv6, scope] = host.split("%");
+  if (ipv6 && isIPv6(ipv6) && (scope === undefined || /^[a-zA-Z0-9_.-]{1,32}$/.test(scope)) && host.split("%").length <= 2) {
+    return ipv6 === "::1" || /^(fc|fd|fe[89ab])/i.test(ipv6)
+      || (/^::ffff:/i.test(ipv6) && isPeerAddress(ipv6.slice(7)));
   }
   if (!isIPv4(host)) {
     return false;

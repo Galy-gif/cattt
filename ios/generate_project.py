@@ -421,6 +421,7 @@ def main():
             "ITSAppUsesNonExemptEncryption": False,
             "CFBundleURLTypes": [{"CFBundleURLName": "com.maomao.pair", "CFBundleURLSchemes": ["maomao"]}],
             "NSLocalNetworkUsageDescription": "连接家里电脑上的团子，在同一个局域网里聊天和同步日记。",
+            "NSCalendarsFullAccessUsageDescription": "仅在你主动开启系统日历连接后读取白名单日程与写入确认后的共同安排。",
             "NSAppTransportSecurity": {"NSAllowsLocalNetworking": True},
         }, handle)
     os.makedirs(project_dir, exist_ok=True)

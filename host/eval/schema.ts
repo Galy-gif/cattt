@@ -5,6 +5,7 @@ const conversation = z.object({ kind: z.enum(["group", "direct"]), member: text.
 const memory = z.object({
   id: text, subject: text.nullable(), source: text, predicate: text, value: text,
   source_text: text, withdrawn: z.boolean().default(false), replaces: text.optional(),
+  visibility: z.enum(["private", "shared"]).default("shared"),
 });
 export const evalCaseSchema = z.object({
   id: text, suite: text, target: z.enum(["chat", "worker"]), tags: z.array(text), description: text,
