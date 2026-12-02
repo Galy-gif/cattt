@@ -421,3 +421,28 @@ test("全流累计字节上限、请求超时与重启孤儿轮次回收", async
   expect(row.status).toBe("failed");
   expect(row.content).toBe("半截回复");
 });
+
+test("uuidv7 同一毫秒内单调递增，保证同刻写入的消息按写入顺序排序", () => {
+  const frozen = { now: () => 1_700_000_000_000 };
+  const ids = Array.from({ length: 200 }, () => uuidv7(frozen));
+  expect([...ids].sort()).toEqual(ids);
+  expect(new Set(ids).size).toBe(ids.length);
+  expect(ids.every((id) => /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab]/.test(id))).toBe(true);
+});
+
+test("uuidv7 计数用尽、时钟回拨与多时钟交替仍保持单调", () => {
+  const frozen = { now: () => 1_700_000_000_000 };
+  const burst = Array.from({ length: 5000 }, () => uuidv7(frozen));
+  expect([...burst].sort()).toEqual(burst);
+  let t = 2_000;
+  const jumpy = { now: () => t };
+  const other = { now: () => 9_999 };
+  const a = uuidv7(jumpy);
+  uuidv7(other);
+  t = 1_999;
+  const b = uuidv7(jumpy);
+  t = 2_000;
+  const c = uuidv7(jumpy);
+  expect([a, b, c]).toEqual([a, b, c].sort());
+  expect(new Set([a, b, c]).size).toBe(3);
+});
