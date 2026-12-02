@@ -18,6 +18,10 @@ bun run build
 
 设计边界见[重构地基决策](../docs/决策/2026-11-22-重构地基-Bun与SQLite.md)。
 
+## 当前能力与验证边界
+
+当前宿主承接个人 Agent、可见性隔离、三路桥接与可选连接器；产品和隐私规则以 [11 月 30 日决策](../docs/决策/2026-11-30-双人PersonalAgent与可控互通.md) 为准。新版客户端默认“仅自己”；未携带可见性字段的旧 API 请求另有兼容回退，不能把界面默认值当成所有旧请求的默认值。新增能力已有本机自动化验证，真实模型效果、实体双机和线上部署需分别验收。
+
 ## 时间与标识
 
 应用通过 `Clock` 读取墙钟、签发 HLC 和合并远端 HLC。`SystemClock` 使用系统时间，`ManualClock` 可设置或推进时间。远端时间默认最多超前墙钟 5 分钟，可通过 `maxDriftMs` 调整；超出时抛出 `ClockDriftError`，不改变本地 HLC 状态。
@@ -42,7 +46,7 @@ Gateway 回环监听默认为 `127.0.0.1:8788`，可通过 `CATTT_PORT` 设置�
 
 `EventBus<Events>` 在进程内按主题分发类型化负载，发布不等待异步处理。每次发布使用订阅快照；取消订阅只影响后续发布。处理器抛错或拒绝交给构造时的 `onError`，不会影响其它处理器或发布者；错误回调自身的失败也被隔离。总线不持久化、不重放。
 
-将来合并旧 x509/mTLS 代码时，`main.ts` 的第一个导入必须是 `import "reflect-metadata"`；当前尚未引入该依赖。
+x509/mTLS 已接入；`main.ts` 的第一个导入保持为 `import "reflect-metadata"`。
 
 ## 编译与迁移
 
@@ -60,7 +64,7 @@ Gateway 回环监听默认为 `127.0.0.1:8788`，可通过 `CATTT_PORT` 设置�
 
 租期与处理超时默认 300 秒，`errand` 默认 660 秒。超时不再等待处理器，保留运行行供租约恢复，并通知 `signal`；不会强制终止 JavaScript 或撤销处理器已产生的外部副作用，业务处理器仍须幂等。默认每 250 毫秒轮询，`runner.enqueue(queue, payload, options?)` 在提交后通过 `jobs:wake` 立即唤醒。直接通过仓储入队由下一次轮询发现。并发上限按队列计算，已超时但未自行结束的旧处理器不占新的领取名额。
 
-`stop()` 先停止领取，默认等待在途处理最多 5 秒；可用构造参数 `pollIntervalMs`、`graceMs` 调整。宽限到期后通知取消，迟到处理结果不再写库，未完成行由下一次启动按过期租约恢复。处理器应响应取消，不应在宿主停止后继续使用上下文中的数据库。当前入口尚未注册业务队列。
+`stop()` 先停止领取，默认等待在途处理最多 5 秒；可用构造参数 `pollIntervalMs`、`graceMs` 调整。宽限到期后通知取消，迟到处理结果不再写库，未完成行由下一次启动按过期租约恢复。处理器应响应取消，不应在宿主停止后继续使用上下文中的数据库。当前入口的业务队列注册见 `src/runtime/application.ts`。
 
 ## 本地租约与 fencing
 
@@ -216,7 +220,7 @@ MODEL_PROVIDER=deepseek WORKER_PROVIDER=deepseek WORKER_MODEL=deepseek-flash \
 
 R4.8 在受控服务验证了协议和许可。标准本机服务端口未监听，真实模型语义仍待按以上命令实评。
 
-宿主之间通过独立 mTLS 监听复制身份、对话、共享知识与附件业务数据。写者、版本、墓碑及来源许可见 [R6.9 决策](../docs/决策/2026-11-22-R6.9共享知识复制.md)。双端结对、管理状态、暂停和持久水位见 [Peer 结对与传输契约](../docs/参考/Peer-结对与传输契约.md)。
+宿主之间通过独立 mTLS 监听复制身份、对话、共享知识与附件业务数据。写者、版本、墓碑及来源许可见[复制仓储实现](src/store/replication.ts)。双端结对、管理状态、暂停和持久水位见 [Peer 实现](src/peer/index.ts)与[当前 Mac 匹配码决策](../docs/决策/2026-11-30-Mac匹配码与自动重连.md)。
 
 手机在成员 home host 使用 `GET /v2/changes`，同步记忆、回避、日记、附件及模型描述、事项与信箱。游标与投影墓碑见 [API v2 成员增量契约](../docs/参考/API-v2-成员增量契约.md)。
 
@@ -268,7 +272,7 @@ Bun 编译显式列出 `src/main.ts` 与 `src/ticket-workers/compute-worker.ts` 
 
 现行 `ask_outcome` 为 v1 `observe`。规则只识别本人明确说出结束时间的面试、考试、就诊、比赛、答辩。候选随原创消息提交，引用原话 ID 和修订。配置 `ROUTER_PROVIDER`、`ROUTER_MODEL` 和 `ROUTER_THINKING` 可覆盖 Router 槽位。评估槽位输出决策与原话证据，Router 自己复核，`auto` 仅可通过宿主显式配置。发布与成员当地自然日的频率收据、聊天及信箱一起提交。安静时段为 22:00–09:00。超过结束时刻 24 小时的推断失效。
 
-迁移顺序与下游接点见 [R5.4 合并清单](../outputs/r54-proactive-review/验收报告.md)。
+当前迁移文件见 [drizzle/](drizzle/)，汇报发布与下游接点见 [router/](src/router/)。
 
 ## R5.5 伴侣转告
 
@@ -279,22 +283,22 @@ Bun 编译显式列出 `src/main.ts` 与 `src/ticket-workers/compute-worker.ts` 
 - `POST /v2/relays/sources/:id/withdraw` 接受 `{"source_revision":1}`。重复撤回返回同样确认，原话保持在历史里。
 - 格式无效返回 400，来源身份或修订不匹配返回 404。许可不明、日额度用尽、目标不可用或 peer 未获写资格返回 409，错误码分别为 `relay_not_allowed`、`relay_daily_limit`、`relay_target_unavailable` 或 `relay_peer_unavailable`。
 
-[授权、静默、来源代次、迁移与验证边界](../docs/决策/2026-11-22-R5.5伴侣转告.md)
+当前授权与频控实现见 [relay/](src/relay/)，新增的主动桥接另按 [11 月 30 日决策](../docs/决策/2026-11-30-双人PersonalAgent与可控互通.md)执行。
 
 
 ## R6.6 群聊发布权
 
-独立创建宿主可以直接发布。结对之后，单个持有宿主用本机短时窗口执行，失联到期进入等待，恢复认证通信后可续期。回环管理员在原宿主发起交接，原宿主提交封停和历史摘要，接任方核齐历史并通过对端续期后发布。单聊继续使用成员 home host。租期、管理接口、恢复步骤和并行阶段接线见[群聊发布租约契约](../docs/参考/群聊发布租约契约.md)。
+独立创建宿主可以直接发布。结对之后，单个持有宿主用本机短时窗口执行，失联到期进入等待，恢复认证通信后可续期。回环管理员在原宿主发起交接，原宿主提交封停和历史摘要，接任方核齐历史并通过对端续期后发布。单聊继续使用成员 home host。当前租约管理与恢复实现见 [leases/](src/leases/)。
 
 ## R6.8 跨宿主群聊发送
 
-手机仍使用本方 home host 和本机设备凭证。群聊发布方在对端或发布权暂不可用时，`POST /v2/conversations/:id/messages` 可返回 202，客户端通过 `receipt_url` 查询。发送意图及可投递的 outbox 在同一事务提交。mTLS 接收方核对来源事实、参与者与发布代次后，原子写入群聊消息、适用的回复准入与持久收据。单聊保持 home host 处理，远端猫回复通过消息复制可见。见 [聊天契约](../docs/参考/API-v2-聊天契约.md#跨宿主群聊发送与查询r68) 和 [Peer 行为投递契约](../docs/参考/Peer-行为投递契约.md)。
+手机仍使用本方 home host 和本机设备凭证。群聊发布方在对端或发布权暂不可用时，`POST /v2/conversations/:id/messages` 可返回 202，客户端通过 `receipt_url` 查询。发送意图及可投递的 outbox 在同一事务提交。mTLS 接收方核对来源事实、参与者与发布代次后，原子写入群聊消息、适用的回复准入与持久收据。单聊保持 home host 处理，远端猫回复通过消息复制可见。见 [聊天契约](../docs/参考/API-v2-聊天契约.md#跨宿主群聊发送与查询r68) 和 [Peer 行为协议实现](src/peer-behavior/protocol.ts)。
 
 生产启动由 `startConfiguredHost` 组装共享的 `PeerBehaviorChannel`、`GroupSends` 和 `JobRunner`，转告与群聊发送各自在同一注册表上注册。R5.4 的 `GroupReplyPolicy` 在消息事务内决定是否创建回复轮次。
 
 ## R6.10 事项和信箱复制
 
-事项、补充、信件、已读及业务证明进入原生日志与快照。升级从 R5.5 迁移链的 0018 接续，保留旧库的待办和历史收据。群聊交接校对这一批业务历史后开放新代。见 [R6.10 决定](../docs/决策/2026-11-22-R6.10事项与信箱复制.md)。
+事项、补充、信件、已读及业务证明进入原生日志与快照。升级从 R5.5 迁移链的 0018 接续，保留旧库的待办和历史收据。群聊交接校对这一批业务历史后开放新代。当前复制范围与合并实现见 [replication-adapter](src/store/replication-adapter.ts)。
 ## R7.1 附件
 
 `/v2/files` 与对话共用回环 HTTP、LAN HTTPS 和已配对设备的 Bearer 凭证。每个附件属于一个会话，群聊成员可读群聊附件，单聊附件只在拥有者的设备接口展示。两位成员之间的存储边界沿用 [11-22 重构决定](../docs/决策/2026-11-22-情侣共享与整体重构.md)。
@@ -346,9 +350,9 @@ curl -H "Authorization: Bearer $DEVICE_TOKEN" -H 'Content-Type: application/json
 
 ## R6.7 对端附件同步
 
-按 [Peer 结对契约](../docs/参考/Peer-结对与传输契约.md) 配置两台宿主。既有同步调度追齐来源元数据后，按哈希向原创宿主拉取缺少的本体。`sync.status: caught_up` 对应元数据水位，单个原件的状态取设备清单的 `available`。未完成块保存在本机 `blobs/peer-downloads/<hostId>/<sha256>`，重启或暂停后从持久字节偏移继续。完整长度和 SHA-256 通过后才安装并登记。`/peer/blobs/:sha256` 只在认证的 peer 监听器上提供，使用与设备下载相同的单一区间语义。
+按[当前 Mac 匹配码流程](../desktop/macos/README.md#bun-成品与共享小院)配置两台宿主。既有同步调度追齐来源元数据后，按哈希向原创宿主拉取缺少的本体。`sync.status: caught_up` 对应元数据水位，单个原件的状态取设备清单的 `available`。未完成块保存在本机 `blobs/peer-downloads/<hostId>/<sha256>`，重启或暂停后从持久字节偏移继续。完整长度和 SHA-256 通过后才安装并登记。`/peer/blobs/:sha256` 只在认证的 peer 监听器上提供，使用与设备下载相同的单一区间语义。
 
-R6.11 保留 R6.10 的 `0000–0019`，从该尾部生成 `0020`。迁移、升级试验和客户端接点见 [R6.11 合体清单](../docs/决策/2026-11-22-R6.11宿主与成员增量合体.md)。
+R6.11 保留 R6.10 的 `0000–0019`，从该尾部生成 `0020`。迁移文件见 [drizzle/](drizzle/)，当前客户端接点见[成员增量契约](../docs/参考/API-v2-成员增量契约.md)。
 
 
 ## R8.14 共享院子
