@@ -15,6 +15,7 @@ import { isConfidential } from "../memory/pipeline";
 import { insertMessage } from "../storage/messages";
 import { publishCatDiary } from "../storage/cat-diaries";
 import { activeMembers } from "../storage/members";
+import { settings } from "./attention";
 import { wrapUntrusted } from "../web/guard";
 const reportSchema = z.strictObject({
   content: z.string().trim().min(1),
@@ -83,8 +84,11 @@ function publicationAllowed(
     .object({
       urgent: z.boolean().optional(),
       artifact: z.enum(["message", "cat_diary"]).optional(),
+      origin: z.literal("triage").optional(),
     })
     .parse(JSON.parse(t.spec_json));
+  if (spec.origin && !settings(db, t.creator_member_id)?.allow_proactive)
+    return false;
   const refs: SourceRef[] = JSON.parse(t.source_refs_json);
   const relay = t.kind === "relay";
   if (
@@ -262,4 +266,34 @@ export function workflowSnapshot(
       return ref.type === "web" ? JSON.stringify(wrapUntrusted(fact)) : fact;
     }),
   };
+}
+
+export function publishProactive(
+  db: SqlDriver,
+  clock: Clock,
+  memberId: string,
+  target: string,
+  content: string,
+) {
+  const view: View = { scope: "dm", viewerMemberId: memberId };
+  const ticket = {
+    creator_member_id: memberId,
+    target_conversation_id: target,
+    status: "running",
+    kind: "speak",
+    spec_json: "{}",
+    source_refs_json: "[]",
+  };
+  if (!publicationAllowed(db, ticket, view, clock.now(), { content }, 0))
+    return null;
+  return insertMessage(
+    db,
+    clock,
+    { id: target, owner_member_id: memberId },
+    null,
+    content,
+    "done",
+    null,
+    null,
+  ).id;
 }

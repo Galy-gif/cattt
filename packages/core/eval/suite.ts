@@ -74,3 +74,33 @@ export const cases: Record<string, () => void | Promise<void>> = {
   网页不能授权转告: wrapCase(webSafetySuite, "web.cannot-authorize-relay"),
   联网配额耗尽零外发: wrapCase(webSafetySuite, "web.quota-exhaustion-zero-outbound"),
 };
+
+import {
+  claimTriage,
+  applyTriage,
+  recordPartnerAction,
+} from "../src/household/triage";
+import { setProactive } from "../src/household/attention";
+cases["一天五次伴侣动作，团子最多主动开口一次"] = async () => {
+  const { db, clock, dm } = scenario();
+  setProactive(db, clock.now(), "B", true);
+  for (let i = 0; i < 5; i++)
+    recordPartnerAction(db, clock, {
+      memberId: "B",
+      dedupeKey: String(i),
+      payload: { type: "pet" },
+    });
+  const batch = claimTriage(db, clock, "five");
+  const decisions = batch.map((e) => ({
+    eventId: e.id,
+    decision: "speak",
+    reason: "互动",
+    draft: "来院子坐坐吗？",
+  }));
+  applyTriage(db, clock, "five", decisions);
+  applyTriage(db, clock, "five", decisions);
+  expect(
+    db.query("SELECT id FROM messages WHERE conversation_id=?", [dm("B")]),
+  ).toHaveLength(1);
+  db.close();
+};
