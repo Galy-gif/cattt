@@ -30,6 +30,7 @@ async function withinQuota(ctx: Context, perform: () => Promise<unknown>) {
         TICKET_WEB_LIMIT)
   )
     return "今天查得够多了";
+  if (run.takeWebSlot && !run.takeWebSlot()) return "联网预算已用完";
   const slot = { ticketId: run.ticketId };
   pending.add(slot);
   inFlight.set(db, pending);
@@ -54,6 +55,7 @@ async function record(
   target: string,
   result: unknown,
   cacheId: string | null,
+  output: unknown,
   page?: WebPage,
   hits?: { ref: string; url: string }[],
   markSawWeb = true,
@@ -62,7 +64,9 @@ async function record(
     "SHA-256",
     new TextEncoder().encode(JSON.stringify(result)),
   );
+  if (ctx.run.active && !ctx.run.active()) throw new Error("事项已结束");
   assertViewer(ctx.db, ctx.view);
+  ctx.db.transaction(() => {
   recordWebRequest(
     ctx.db,
     {
@@ -80,6 +84,8 @@ async function record(
     page,
     hits,
   );
+  ctx.run.saveToolResult?.(output);
+  });
   if (markSawWeb) ctx.sawWeb = true;
 }
 export const webTools = [
@@ -101,22 +107,24 @@ export const webTools = [
           ref: "web:" + uuidv7(ctx.clock),
           url: h.url,
         }));
+        const output = wrapUntrusted({
+          items: hits.map((hit, i) =>
+            item(refs[i]!.ref, hit.title + " " + (hit.summary || hit.snippet)),
+          ),
+        });
         await record(
           ctx,
           "search",
           check.query,
           hits,
           null,
+          output,
           undefined,
           refs,
           hits.length > 0,
         );
         for (const hit of refs) ctx.issued.add(hit.ref);
-        return wrapUntrusted({
-          items: hits.map((hit, i) =>
-            item(refs[i]!.ref, hit.title + " " + (hit.summary || hit.snippet)),
-          ),
-        });
+        return output;
       });
     },
     options,
@@ -148,13 +156,14 @@ export const webTools = [
         if (!page.markdown.trim()) return { items: [] };
         const id = uuidv7(ctx.clock),
           ref = "web:" + id;
-        await record(ctx, "read", check.url, page, id, page);
-        ctx.issued.add(ref);
-        return wrapUntrusted({
+        const output = wrapUntrusted({
           items: [item(ref, page.title)],
           content: page.markdown.slice(0, 12000),
           ...(page.markdown.length > 12000 && { more: ref, nextOffset: 12000 }),
         });
+        await record(ctx, "read", check.url, page, id, output, page);
+        ctx.issued.add(ref);
+        return output;
       });
     },
     options,
