@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { blocked, effectiveBoundaries, recall } from "../memory/recall";
 import { conversationGate, diaryGate } from "../context/visibility";
-import { ftsQuery } from "../memory/tokenizer";
+import { ftsQuery, tokens } from "../memory/tokenizer";
 import { readSource } from "../household/publication";
 import { wrapUntrusted } from "../web/guard";
 import { item, spec, type Context } from "./spec";
@@ -115,16 +115,55 @@ export const reads = [
     query,
     (ctx, { query }) => {
       const g = diaryGate(ctx.view);
-      const rows = ctx.db.query<{ id: string; rev: number; content: string }>(
-        "SELECT d.id,d.rev,d.content FROM diaries d WHERE " +
-          g.sql +
-          " AND instr(d.content,?)>0 ORDER BY date_key DESC LIMIT 30",
-        [...g.args, query],
-      );
+      const trimmed = query.trim();
+      if (!trimmed) {
+        const rows = ctx.db.query<{ id: string; rev: number; content: string }>(
+          "SELECT d.id,d.rev,d.content FROM diaries d WHERE " +
+            g.sql +
+            " ORDER BY date_key DESC LIMIT 30",
+          g.args,
+        );
+        return {
+          items: rows
+            .filter((r) => allowed(ctx, r.content))
+            .map((r) => item("diary:" + r.id + "@" + r.rev, r.content)),
+        };
+      }
+      const rows = ctx.db
+        .query<{ id: string; rev: number; content: string }>(
+          "SELECT d.id,d.rev,d.content FROM diaries d WHERE " +
+            g.sql +
+            " ORDER BY date_key DESC LIMIT 200",
+          g.args,
+        )
+        .filter((r) => allowed(ctx, r.content));
+      const needle = trimmed.normalize("NFKC").toLowerCase();
+      const terms = tokens(trimmed);
+      const longTerms = terms.filter((t) => Array.from(t).length >= 2);
+      const scored: Array<{
+        row: { id: string; rev: number; content: string };
+        score: number;
+      }> = [];
+      for (const row of rows) {
+        const hay = row.content.normalize("NFKC").toLowerCase();
+        const exact = hay.includes(needle);
+        let score = exact ? 100 : 0;
+        let longHits = 0;
+        for (const term of terms) {
+          if (!hay.includes(term)) continue;
+          const isLong = Array.from(term).length >= 2;
+          if (isLong) longHits++;
+          score += isLong ? 2 : 1;
+        }
+        if (exact || (longTerms.length > 0 ? longHits > 0 : score > 0)) {
+          scored.push({ row, score });
+        }
+      }
+      scored.sort((a, b) => b.score - a.score);
       return {
-        items: rows
-          .filter((r) => allowed(ctx, r.content))
-          .map((r) => item("diary:" + r.id + "@" + r.rev, r.content)),
+        items: scored
+          .slice(0, 30)
+          .map(({ row }) => item("diary:" + row.id + "@" + row.rev, row.content)),
       };
     },
   ),
