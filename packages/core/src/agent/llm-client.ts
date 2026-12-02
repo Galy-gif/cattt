@@ -129,7 +129,42 @@ export interface ClientConfig {
   fetcher?: (url: string, init: RequestInit) => Promise<Response>;
   onUsage?: (data: z.infer<typeof usage>) => void;
 }
+// zod 的 toJSONSchema 会带 $schema；OpenAI 容忍，但部分兼容服务商会拒收，发送前去掉。
+function sanitizeTools(tools: unknown[] | undefined) {
+  return tools?.map((tool) => {
+    const t = tool as { function?: { parameters?: Record<string, unknown> } };
+    if (!t.function?.parameters) return tool;
+    const { $schema: _drop, ...parameters } = t.function.parameters;
+    return { ...t, function: { ...t.function, parameters } };
+  });
+}
+
+// 自定义端点可能返回很大的错误体：最多读 2KB 再取消，避免整块缓冲。
+async function errorExcerpt(response: Response, maxBytes = 2048) {
+  const reader = response.body?.getReader();
+  if (!reader) return "";
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    while (size < maxBytes) {
+      const { value, done } = await reader.read();
+      if (done || !value) break;
+      chunks.push(value.subarray(0, maxBytes - size));
+      size += Math.min(value.byteLength, maxBytes - size);
+    }
+  } catch {
+    // 读不到错误体不影响按状态码分类。
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+  const bytes = new Uint8Array(size);
+  let offset = 0;
+  for (const c of chunks) { bytes.set(c, offset); offset += c.byteLength; }
+  return new TextDecoder().decode(bytes).slice(0, 300);
+}
+
 export function createClient(config: ClientConfig): Model {
+  const tools = sanitizeTools(config.tools);
   const url =
     validateBaseUrl(config.baseUrl, config.testOrigins) + "/chat/completions";
   const maxBytes = config.maxResponseBytes ?? MAX_RESPONSE_BYTES;
@@ -160,7 +195,7 @@ export function createClient(config: ClientConfig): Model {
         body: JSON.stringify({
           messages,
           model: config.model,
-          tools: config.tools,
+          tools,
           max_tokens: config.maxOutputTokens,
           stream: true,
           stream_options: { include_usage: true },
@@ -168,6 +203,9 @@ export function createClient(config: ClientConfig): Model {
         }),
       });
       if (!response.ok || !response.body) {
+        // 只记状态码和脱敏后的错误摘要，便于在 Worker 日志里定位服务商拒绝原因。
+        const detail = (await errorExcerpt(response)).split(config.key).join("****");
+        console.error("model_http_error", response.status, config.model, detail);
         if (response.status === 401 || response.status === 403)
           throw new DomainError("byok_unauthorized");
         if (response.status === 402)
