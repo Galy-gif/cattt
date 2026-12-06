@@ -71,7 +71,7 @@ app.get("/connectors/callback", async (c) => {
   if (!data || !code || code.length > 4000 || c.req.query("error"))
     return c.text("未完成连接。请回到猫猫重新连接。", 400);
   try {
-    const result = await c.env.HOUSEHOLDS.get(
+    using result = await c.env.HOUSEHOLDS.get(
       c.env.HOUSEHOLDS.idFromString(data.objectId),
     ).completeLifeOAuth(state, code);
     if (!result.ok) throw new Error("authorization_required");
@@ -395,8 +395,10 @@ app.all("/api/*", async (c) => {
         .run();
       return c.json({ code });
     }
-    if (path === "/households/export")
-      return c.json(await stub.exportPersonal(s.user_id));
+    if (path === "/households/export") {
+      using result = await stub.exportPersonal(s.user_id);
+      return c.json(result);
+    }
     if (path === "/households/leave") {
       await stub.leave(s.user_id);
       await db.batch([

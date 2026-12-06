@@ -1524,11 +1524,14 @@ it("托付第二轮并发及持久化重放只查一次，第三轮经 Workflow 
       content: "调查茶花",
     }),
   );
-  expect(await h.stub.workerRound(runId, 1)).toEqual({ kind: "continue" });
+  using firstRound = await h.stub.workerRound(runId, 1);
+  expect(firstRound).toEqual({ kind: "continue" });
   const rounds = await Promise.all([
     h.stub.workerRound(runId, 2),
     h.stub.workerRound(runId, 2),
   ]);
+  using secondRound = rounds[0];
+  using concurrentRound = rounds[1];
   expect(rounds).toEqual([{ kind: "continue" }, { kind: "continue" }]);
   await runDurableObjectAlarm(h.stub);
   await expect
@@ -1625,7 +1628,8 @@ it("模型请求期间取消或退院，整轮丢弃", async () => {
     if (action === "cancel")
       await json(api("tickets/" + ticket.id + "/cancel", h.a.accessToken, {}));
     else await h.stub.leave(h.a.userId);
-    expect(await pending).toEqual({ kind: "cancelled" });
+    using outcome = await pending;
+    expect(outcome).toEqual({ kind: "cancelled" });
     await runInDurableObject(h.stub, (_, s) => {
       for (const table of [
         "ticket_steps",

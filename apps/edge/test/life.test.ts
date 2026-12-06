@@ -89,6 +89,39 @@ async function authorize(
   expect(callback.status, await callback.clone().text()).toBe(200);
   return { state, url };
 }
+it("DO成功或拒绝不读正文的请求时，返回前结束多段请求流", async () => {
+  const { a, b, stub } = await home();
+  await authorize(a);
+  const { connections } = await json(api("life", a.accessToken));
+  for (const [member, status] of [[b.userId, 403], [a.userId, 200]] as const) {
+    await runInDurableObject(stub, async (instance) => {
+      let chunks = 0;
+      const request = new Request(
+        `https://cattt.test/life/connections/${connections[0].id}/disconnect`,
+        {
+          method: "POST",
+          headers: { "x-member": member },
+          body: new ReadableStream<Uint8Array>({
+            pull(controller) {
+              if (chunks === 3) controller.close();
+              else {
+                chunks++;
+                controller.enqueue(new TextEncoder().encode("ignored"));
+              }
+            },
+          }),
+        },
+      );
+      const response = await instance.fetch(request);
+      expect(response.status).toBe(status);
+      expect(await response.json()).toEqual(
+        status === 200 ? { ok: true } : { error: "forbidden" },
+      );
+      expect(chunks).toBe(3);
+      expect(request.bodyUsed).toBe(true);
+    });
+  }
+});
 it("Notion OAuth一次使用、私密同步、完成反馈、断开与凭据不出库", async () => {
   const { a, b, stub } = await home();
   const { state } = await authorize(a);

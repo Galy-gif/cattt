@@ -576,8 +576,14 @@ export class HouseholdDO extends DurableObject<Env> {
       return { ok: false };
     }
   }
-  fetch(req: Request) {
-    return this.routes.fetch(req);
+  async fetch(req: Request) {
+    const response = await this.routes.fetch(req);
+    // Bodyless actions and rejected requests still own the incoming stream.
+    // Finish it before workerd invalidates it when the response is sent.
+    // A sink avoids buffering an ignored body in memory.
+    if (req.body && !req.bodyUsed)
+      await req.body.pipeTo(new WritableStream());
+    return response;
   }
   private kek() {
     return Uint8Array.from(atob(this.env.CATTT_KEK_V1), (c) => c.charCodeAt(0));
