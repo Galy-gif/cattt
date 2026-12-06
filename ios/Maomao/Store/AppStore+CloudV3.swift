@@ -789,7 +789,14 @@ extension AppStore {
                         state: state,
                         serverID: item.isPending ? nil : item.id,
                         clientMessageID: item.clientOpId,
-                        partnerName: partnerName
+                        partnerName: partnerName,
+                        proactive: item.proactive,
+                        canReduceFrequency: item.canReduceFrequency,
+                        canStopReminding: item.canStopReminding,
+                        hidden: item.hidden,
+                        reviewState: item.reviewState,
+                        correctedContent: item.correctedContent,
+                        correctionOriginal: item.correctionOriginal
                     )
                 )
             }

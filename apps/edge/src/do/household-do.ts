@@ -1,3 +1,24 @@
+import { LifeConnectorService, mountLifeRoutes } from "../connectors/service";
+import {
+  getNotificationPreferences,
+  saveNotificationPreferences,
+  notificationPreferences,
+  feedbackMessage,
+  type NotificationDelivery,
+  deliveryCandidates,
+  publishLifeReminder,
+  rescheduleLifeMember,
+  migrateLifeNotificationPlans,
+  lifeNotificationCurrent,
+  claimDeliveries,
+  finishDelivery,
+  reconcileDeliveries,
+  notificationCurrent,
+  notificationDeliveryCurrent,
+  publishSpeakCandidate,
+  offerNotification,
+  attachNotification,
+} from "@cattt/core";
 import { DurableObject } from "cloudflare:workers";
 import { Hono } from "hono";
 import { z } from "zod";
@@ -35,6 +56,7 @@ import {
   ticketRun,
   markTicketWaitingInput,
   questionAllowed,
+  publishTicketQuestion,
   dispatchTicket,
   workflowSnapshot,
   createModelGateway,
@@ -63,7 +85,7 @@ import {
   applyExtraction,
   extraction,
 } from "@cattt/core";
-import type { Env, JobParams } from "../env";
+import type { Env, JobParams, GeneratedReport } from "../env";
 import { DoSqlDriver } from "./sql-driver";
 import { runTriage } from "./triage";
 import { notifyPublished } from "../push/apns";
@@ -112,6 +134,15 @@ class StreamingService extends HouseholdService {
 export class HouseholdDO extends DurableObject<Env> {
   private db = new DoSqlDriver(this.ctx.storage);
   private streams = new Map<string, LiveTurn>();
+  private life = new LifeConnectorService(
+    this.db,
+    clock,
+    this.env,
+    this.ctx.id.toString(),
+    () => this.gateway().model({
+      purpose: "memory", slot: "fast", thinking: "off", maxOutputTokens: 4096,
+    }),
+  );
   private service = new StreamingService(this.db, (id, status, follow) => {
     const live = this.streams.get(id);
     if (!live) return;
@@ -129,6 +160,7 @@ export class HouseholdDO extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     applyHouseholdMigrations(this.db);
+    migrateLifeNotificationPlans(this.db, clock);
     this.service.recoverOrphanedTurns();
     this.db.exec(
       "CREATE TABLE IF NOT EXISTS invitation_receipts(code TEXT PRIMARY KEY,member TEXT NOT NULL)",
@@ -165,11 +197,16 @@ export class HouseholdDO extends DurableObject<Env> {
         updateTimezone(this.db, clock.now(), member, c.req.header("X-Timezone"))
       ) {
         this.scheduleDaily();
+        rescheduleLifeMember(this.db, clock, member);
         reconcileTriage(this.db, clock);
         await this.reconcileAlarm();
       }
       c.set("member", member);
       await next();
+    });
+    mountLifeRoutes(app, this.life, this.db, clock, async (member) => {
+      this.broadcastToScope(member, { type: "workflow.published" });
+      await this.reconcileAlarm();
     });
     app.get("/inbox/status", (c) =>
       c.json(inboxStatus(this.db, c.var.member, clock.now())),
@@ -177,18 +214,71 @@ export class HouseholdDO extends DurableObject<Env> {
     app.get("/settings", (c) =>
       c.json({
         allowProactive: !!settings(this.db, c.var.member)?.allow_proactive,
+        notifications: getNotificationPreferences(this.db, c.var.member),
       }),
     );
     app.put("/settings", async (c) => {
       const body = z
-        .strictObject({ allowProactive: z.boolean() })
+        .strictObject({
+          allowProactive: z.boolean().optional(),
+          notifications: notificationPreferences.optional(),
+        })
         .parse(await c.req.json());
       this.db.transaction(() => {
         assertViewer(this.db, { viewerMemberId: c.var.member, scope: "dm" });
-        setProactive(this.db, clock.now(), c.var.member, body.allowProactive);
+        if (body.allowProactive !== undefined)
+          setProactive(this.db, clock.now(), c.var.member, body.allowProactive);
+        if (body.notifications)
+          saveNotificationPreferences(
+            this.db,
+            c.var.member,
+            body.notifications,
+          );
+        if (body.allowProactive || body.notifications)
+          rescheduleLifeMember(this.db, clock, c.var.member);
       });
       await this.reconcileAlarm();
-      return c.json(body);
+      reconcileDeliveries(this.db, clock.now());
+      await this.reconcileAlarm();
+      return c.json({
+        allowProactive: !!settings(this.db, c.var.member)?.allow_proactive,
+        notifications: getNotificationPreferences(this.db, c.var.member),
+      });
+    });
+    app.get("/notifications/:id/local", (c) => {
+      const d = this.db.queryOne<NotificationDelivery>(
+        "SELECT * FROM notification_deliveries WHERE id=? AND member_id=?",
+        [c.req.param("id"), c.var.member],
+      );
+      const permitted =
+        !!d &&
+        d.reserved_at != null &&
+        d.read_at == null &&
+        ["sending", "accepted", "unavailable"].includes(d.status) &&
+        d.expires_at > clock.now() &&
+        getNotificationPreferences(this.db, c.var.member).pushEnabled &&
+        deliveryCandidates(this.db, d).some((candidate) =>
+          notificationCurrent(this.db, clock, candidate),
+        );
+      return c.json({
+        allowed: permitted,
+        messageId: permitted ? d!.message_id : null,
+      });
+    });
+    app.post("/messages/:id/feedback", async (c) => {
+      const body = z
+        .strictObject({ action: z.string() })
+        .parse(await c.req.json());
+      const result = feedbackMessage(
+        this.db,
+        clock,
+        c.var.member,
+        c.req.param("id"),
+        body.action,
+      );
+      this.broadcastToScope(c.var.member, { type: "workflow.published" });
+      await this.reconcileAlarm();
+      return c.json(result);
     });
     app.get("/bootstrap", (c) => c.json(this.service.bootstrap(c.var.member)));
     app.get("/sync", (c) =>
@@ -476,6 +566,16 @@ export class HouseholdDO extends DurableObject<Env> {
       return new Response(null, { status: 101, webSocket: pair[0] });
     });
   }
+  async completeLifeOAuth(state: string, code: string) {
+    try {
+      const result = await this.life.complete(state, code);
+      await this.reconcileAlarm();
+      return result;
+    } catch {
+      // OAuth denial/replay is a normal rejected callback, not an uncaught RPC exception.
+      return { ok: false };
+    }
+  }
   fetch(req: Request) {
     return this.routes.fetch(req);
   }
@@ -704,41 +804,8 @@ export class HouseholdDO extends DurableObject<Env> {
         type: "workflow.published",
         id,
       });
-      const diary =
-        typeof report === "object" && !!report && "diaryDate" in report;
       this.ctx.waitUntil(
-        notifyPublished(
-          this.env,
-          (JSON.parse(r.report_json).recipients as string[]).filter(
-            (memberId) =>
-              !this.foregroundOnline().includes(memberId) &&
-              (!diary || !!settings(this.db, memberId)?.allow_proactive) &&
-              shouldPush({
-                db: this.db,
-                now: clock.now(),
-                memberId,
-                kind:
-                  r.kind === "reminder"
-                    ? "reminder"
-                    : r.kind === "delegation" && !diary && !r.origin
-                      ? "report"
-                      : "system",
-              }),
-          ),
-          id,
-          {
-            conversationId: r.target_conversation_id,
-            kind: diary
-              ? "cat_diary"
-              : r.kind === "reminder"
-                ? "reminder"
-                : "report",
-            preview:
-              diary && "content" in report && typeof report.content === "string"
-                ? report.content
-                : undefined,
-          },
-        ),
+        this.flushNotifications().then(() => this.reconcileAlarm()),
       );
     }
     await this.reconcileAlarm();
@@ -845,7 +912,11 @@ export class HouseholdDO extends DurableObject<Env> {
     round?: number,
   ) {
     const active = this.db.transaction(() => {
-      if (waiting && question && !questionAllowed(this.db, clock, runId, question))
+      if (
+        waiting &&
+        question &&
+        !questionAllowed(this.db, clock, runId, question)
+      )
         question = "还需要你补充一点信息，能再说说吗？";
       markTicketWaitingInput(this.db, runId, waiting, question, round);
       if (!waiting && round)
@@ -870,8 +941,25 @@ export class HouseholdDO extends DurableObject<Env> {
             clock.now(),
           ],
         );
+      if (waiting && current && question) {
+        const output = publishTicketQuestion(
+          this.db,
+          clock,
+          runId,
+          round ?? 0,
+          question,
+        );
+        if (output)
+          this.broadcastToScope(this.owner(output.conversationId), {
+            type: "workflow.published",
+            id: output.id,
+          });
+      }
       return !!current;
     });
+    this.ctx.waitUntil(
+      this.flushNotifications().then(() => this.reconcileAlarm()),
+    );
     await this.reconcileAlarm();
     return active;
   }
@@ -879,11 +967,7 @@ export class HouseholdDO extends DurableObject<Env> {
     runId: string,
     diaryDate?: string,
     supplement?: string,
-  ): Promise<{
-    content: string;
-    diaryDate?: string;
-    needsSupplement?: boolean;
-  } | null> {
+  ): Promise<GeneratedReport | null> {
     const context = workflowSnapshot(this.db, clock, runId, diaryDate);
     if (!context) return null;
     if (context.kind === "reminder") return { content: context.instruction };
@@ -986,18 +1070,8 @@ export class HouseholdDO extends DurableObject<Env> {
     const published = await runTriage(this.db, clock, this.gateway(), batchId);
     for (const { memberId, id } of published) {
       this.broadcastToScope(memberId, { type: "workflow.published", id });
-      if (
-        !this.foregroundOnline().includes(memberId) &&
-        shouldPush({ db: this.db, now: clock.now(), memberId, kind: "speak" })
-      )
-        this.ctx.waitUntil(
-          notifyPublished(this.env, [memberId], id, {
-            kind: "proactive",
-            conversationId: this.messageConversation(id),
-            preview: "团子在小院里给你留了句话",
-          }),
-        );
     }
+    await this.flushNotifications();
     await this.reconcileAlarm();
   }
   private messageConversation(id: string) {
@@ -1006,8 +1080,48 @@ export class HouseholdDO extends DurableObject<Env> {
       [id],
     )!.conversation_id;
   }
+  private async flushNotifications() {
+    const jobs = claimDeliveries(this.db, clock, this.foregroundOnline(), (c) =>
+      notificationCurrent(this.db, clock, c),
+    );
+    for (const d of jobs) {
+      this.broadcastToScope(d.member_id, {
+        type: "notification.ready",
+        id: d.id,
+      });
+      try {
+        const outcome = await notifyPublished(
+          this.env,
+          [d.member_id],
+          d.message_id,
+          {
+            kind: d.kind as "proactive" | "cat_diary" | "report" | "reminder",
+            conversationId: d.conversation_id,
+            preview: d.preview,
+            deliveryId: d.id,
+            stillValid: () => notificationDeliveryCurrent(this.db, clock, d),
+            acceptedDevice: (hash) =>
+              !!this.db.queryOne(
+                "SELECT 1 FROM notification_device_receipts WHERE delivery_id=? AND device_hash=?",
+                [d.id, hash],
+              ),
+            recordAcceptedDevice: (hash) =>
+              this.db.exec(
+                "INSERT OR IGNORE INTO notification_device_receipts VALUES(?,?,?)",
+                [d.id, hash, clock.now()],
+              ),
+          },
+        );
+        finishDelivery(this.db, clock, d.id, d.attempts, outcome);
+      } catch {
+        finishDelivery(this.db, clock, d.id, d.attempts, "retry");
+      }
+    }
+    reconcileDeliveries(this.db, clock.now());
+  }
   private async reconcileAlarm() {
     scheduleWatchdog(this.db, Date.now());
+    reconcileDeliveries(this.db, clock.now());
     const next = reconcileNextAlarmAt(this.db);
     if (next === null) await this.ctx.storage.deleteAlarm();
     else await this.ctx.storage.setAlarm(next);
@@ -1018,27 +1132,103 @@ export class HouseholdDO extends DurableObject<Env> {
       "UPDATE scheduled_jobs SET status='pending' WHERE status='dispatched'",
     );
     const alarmTime = Date.now();
-    for (const { member, id } of inspectWorkers(this.db, clock)) {
+    for (const { member, id, ticketId } of inspectWorkers(this.db, clock)) {
       this.broadcastToScope(member, { type: "workflow.published", id });
-      if (
-        !this.foregroundOnline().includes(member) &&
-        shouldPush({
-          db: this.db,
-          now: clock.now(),
-          memberId: member,
-          kind: "system",
-        })
-      )
-        this.ctx.waitUntil(
-          notifyPublished(this.env, [member], id, {
+      {
+        const c = offerNotification(this.db, clock, {
+          key: `stalled:${id}:${member}`,
+          member,
+          conversation: this.messageConversation(id),
+          sourceKind: "ticket_status",
+          sourceId: ticketId,
+          version: "failed",
+          category: "report",
+          reason: "stalled",
+          notBefore: clock.now(),
+          expiresAt: clock.now() + 86400000,
+          requiresProactive: false,
+        });
+        if (c)
+          attachNotification(this.db, clock, c, id, {
             kind: "report",
-            conversationId: this.messageConversation(id),
-          }),
-        );
+            preview: "你交给我的事需要你看一下",
+          });
+      }
     }
     const jobs = claimDueJobs(this.db, alarmTime);
     for (const job of jobs) {
       try {
+        if (job.kind === "message_review") {
+          const { member, message } = JSON.parse(job.payload_json);
+          const sources = this.db.query<{ connection_id: string }>(
+            `SELECT DISTINCT i.connection_id FROM life_items i JOIN notification_candidates c ON c.source_id=i.id AND c.source_kind='life' WHERE c.member_id=? AND c.message_id=? AND i.local_status='needs_review'`,
+            [member, message],
+          );
+          for (const source of sources)
+            await this.life.sync(member, source.connection_id);
+          // Unchanged or unavailable evidence remains pending. Never declare success based on feedback receipt.
+          markJobDone(this.db, job.id, clock.now());
+          this.broadcastToScope(member, { type: "workflow.published" });
+          continue;
+        }
+        if (job.kind === "notification_delivery") {
+          await this.flushNotifications();
+          continue;
+        }
+        if (job.kind === "notification_candidate") {
+          markJobDone(this.db, job.id, clock.now());
+          const output = publishSpeakCandidate(
+            this.db,
+            clock,
+            JSON.parse(job.payload_json).candidateId,
+          );
+          if (output)
+            this.broadcastToScope(output.memberId, {
+              type: "workflow.published",
+              id: output.id,
+            });
+          continue;
+        }
+        if (job.kind === "life_sync") {
+          const payload = JSON.parse(job.payload_json);
+          const current = this.db.queryOne<{
+            generation: number;
+            status: string;
+          }>("SELECT generation,status FROM life_connections WHERE id=?", [
+            payload.connectionId,
+          ]);
+          if (
+            current?.generation === payload.generation &&
+            current.status !== "disconnected"
+          ) {
+            await this.life.sync(payload.memberId, payload.connectionId);
+            this.broadcastToScope(payload.memberId, {
+              type: "workflow.published",
+            });
+          } else markJobDone(this.db, job.id, clock.now());
+          continue;
+        }
+        if (job.kind === "life_reminder") {
+          const payload = JSON.parse(job.payload_json);
+          // Mark this claim first; deferral may replace the same job with a fresh pending one.
+          this.db.exec(
+            "UPDATE scheduled_jobs SET status='done' WHERE id=? AND status='dispatched' AND payload_json=?",
+            [job.id, job.payload_json],
+          );
+          const published = publishLifeReminder(
+            this.db,
+            clock,
+            payload.itemId,
+            payload.revision,
+          );
+          if (published) {
+            this.broadcastToScope(published.memberId, {
+              type: "workflow.published",
+              id: published.id,
+            });
+          }
+          continue;
+        }
         if (job.kind === "proactive_checkin") {
           fireCheckin(this.db, clock, JSON.parse(job.payload_json).memberId);
           continue;
@@ -1073,7 +1263,9 @@ export class HouseholdDO extends DurableObject<Env> {
         const params = { ...data, runId, objectId: this.ctx.id.toString() };
         if (job.kind === "extract_debounce" && !data.sources) {
           params.sourceIds = this.db
-            .query<{ id: string }>(
+            .query<{
+              id: string;
+            }>(
               "SELECT id FROM messages WHERE conversation_id=? AND sender_kind='member' AND id NOT IN (SELECT id FROM extracted_sources) ORDER BY rowid",
               [data.conversationId ?? ""],
             )
@@ -1107,6 +1299,7 @@ export class HouseholdDO extends DurableObject<Env> {
         );
       }
     }
+    await this.flushNotifications();
     await this.reconcileAlarm();
   }
 }

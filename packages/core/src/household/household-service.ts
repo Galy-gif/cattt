@@ -1,3 +1,5 @@
+import { projectMessage } from "../notifications/message-state";
+import { lifeOverview, removeLifeMember } from "../life/store";
 import { ToolFactory } from "../tools";
 import type { WebSearch } from "../web/types";
 import { deleteMemberWebData } from "../storage/web-requests";
@@ -245,11 +247,18 @@ export class HouseholdService {
           continue;
         const ageDays = Math.floor((now - item.created_at) / 86_400_000);
         const agePrefix = ageDays >= 1 ? `[${ageDays}天前] ` : "";
+        const feedback = projectMessage(this.db, user.sender_member_id, item);
+        const reviewed =
+          feedback.review_state === "corrected"
+            ? "[原消息已更正] " + feedback.corrected_content
+            : feedback.review_state === "pending"
+              ? "[此消息待核实，不可当作事实] " + item.content
+              : item.content;
         const formatted =
           agePrefix +
           (item.sender_kind === "member" && c.kind === "group"
             ? `[${memberNames.get(item.sender_member_id ?? "") ?? "成员"}] ${item.content}`
-            : item.content);
+            : reviewed);
         if (recentMessages.length > 0 && historyChars + formatted.length > 6000)
           break;
         historyChars += formatted.length;
@@ -436,14 +445,16 @@ export class HouseholdService {
           "SELECT * FROM messages WHERE conversation_id=? AND rowid < ? ORDER BY rowid DESC LIMIT ?",
           [conversationId, anchor.rowid, capped],
         )
-        .reverse();
+        .reverse()
+        .map((m) => projectMessage(this.db, viewerMemberId, m));
     }
     return this.db
       .query<Message>(
         "SELECT * FROM messages WHERE conversation_id=? ORDER BY rowid DESC LIMIT ?",
         [conversationId, capped],
       )
-      .reverse();
+      .reverse()
+      .map((m) => projectMessage(this.db, viewerMemberId, m));
   }
   bootstrap(viewerMemberId: string) {
     assertViewer(this.db, { viewerMemberId, scope: "dm" });
@@ -469,6 +480,7 @@ export class HouseholdService {
   exportPersonal(viewer: string) {
     assertViewer(this.db, { viewerMemberId: viewer, scope: "dm" });
     return {
+      life: lifeOverview(this.db, viewer),
       member: this.db.queryOne(
         "SELECT id,nickname,role,joined_at FROM members WHERE id=?",
         [viewer],
@@ -496,10 +508,13 @@ export class HouseholdService {
         "DELETE FROM agent_events WHERE member_id=? OR json_extract(payload_json,'$.actor')=?",
         [viewer, viewer],
       );
-      this.db.exec("DELETE FROM scheduled_jobs WHERE id=?", ["checkin:"+viewer]);
+      this.db.exec("DELETE FROM scheduled_jobs WHERE id=?", [
+        "checkin:" + viewer,
+      ]);
       this.db.exec("DELETE FROM member_settings WHERE member_id=?", [viewer]);
       this.db.exec("DELETE FROM attention_daily WHERE member_id=?", [viewer]);
       deleteMemberWebData(this.db, viewer);
+      removeLifeMember(this.db, this.clock, viewer);
       this.db.exec("DELETE FROM byok_configs WHERE owner_member_id=?", [
         viewer,
       ]);

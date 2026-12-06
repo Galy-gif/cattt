@@ -1,3 +1,4 @@
+import CatttCore
 import SwiftUI
 import UIKit
 
@@ -41,6 +42,10 @@ struct ChatView: View {
             VStack(spacing: 0) {
                 header
                 cloudQueueBanner
+                if let bridge = store.cloudV3, let member = bridge.session.currentUserId,
+                   CloudProjection.conversations(from: bridge.session.snapshot).first(where: { $0.id == store.cloudV3ConversationID })?.isGroup == false {
+                    LifeChatEntry(api: bridge.session.api, memberId: member)
+                }
                 sourceCard
                 messageList
             }
@@ -284,12 +289,20 @@ struct ChatView: View {
                         }
                         ForEach(Array(store.messages.enumerated()), id: \.element.id) { index, message in
                             let startsGroup = index == 0 || store.messages[index - 1].role != message.role
+                            Group {
+                                if let bridge=store.cloudV3, message.proactive {
+                                    ProactiveMessageView(api:bridge.session.api,id:message.id,proactive:true,canStop:message.canStopReminding,canReduce:message.canReduceFrequency,hidden:message.hidden,reviewState:message.reviewState,correctedContent:message.correctedContent,original:message.correctionOriginal,quote:{ store.draft = "回复这条消息：\n> \(message.text)\n\n" },refresh:{ try? await bridge.session.refresh() }) {
+                                        MessageRow(message:message,showsAvatar:message.isCat && startsGroup,availableWidth:proxy.size.width - Metrics.gutterChat * 2,animatesAvatar:message.id == animatedID && !store.isWaiting)
+                                    }
+                                } else {
                             MessageRow(
                                 message: message,
                                 showsAvatar: message.isCat && startsGroup,
                                 availableWidth: proxy.size.width - Metrics.gutterChat * 2,
                                 animatesAvatar: message.id == animatedID && !store.isWaiting
                             )
+                                }
+                            }
                             // 同一人连着说贴近一点，换人留出呼吸。
                             .padding(.top, index == 0 ? 0 : (startsGroup ? 16 : 5))
                             .id(message.id)

@@ -1,3 +1,4 @@
+import { verifyConnectorState } from "./connectors/oauth";
 import { Hono } from "hono";
 import { z } from "zod";
 import type { Env } from "./env";
@@ -10,6 +11,7 @@ import {
   verifyAppleNonce,
 } from "./auth/jwt";
 import { verifyAppleIdentityToken } from "./auth/apple";
+import { consumeTrialGrant } from "./auth/trial";
 export { HouseholdDO } from "./do/household-do";
 export { TriageWorkflow } from "./workflows/triage";
 export { DelegationWorkflow } from "./workflows/delegation";
@@ -62,8 +64,34 @@ async function readLimitedText(req: Request, maxBytes: number) {
   return new TextDecoder().decode(merged);
 }
 app.get("/healthz", (c) => c.json({ ok: true, service: "cattt-edge" }));
+app.get("/connectors/callback", async (c) => {
+  const state = c.req.query("state") ?? "",
+    code = c.req.query("code") ?? "";
+  const data = await verifyConnectorState(c.env, state);
+  if (!data || !code || code.length > 4000 || c.req.query("error"))
+    return c.text("未完成连接。请回到猫猫重新连接。", 400);
+  try {
+    const result = await c.env.HOUSEHOLDS.get(
+      c.env.HOUSEHOLDS.idFromString(data.objectId),
+    ).completeLifeOAuth(state, code);
+    if (!result.ok) throw new Error("authorization_required");
+    return c.html(
+      '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>已连接</title><body><h1>已连接</h1><p>团子会在授权范围内替你留意。请回到猫猫查看同步结果，随时可以关闭提醒或断开连接。</p></body></html>',
+      200,
+      {
+        "Cache-Control": "no-store",
+        "Referrer-Policy": "no-referrer",
+        "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'",
+      },
+    );
+  } catch {
+    return c.text("连接未完成或授权已失效。请回到猫猫重新连接。", 400);
+  }
+});
 app.post("/api/auth/apple/nonce", async (c) =>
-  c.json(await issueAppleNonce(c.env.JWT_SECRET, Date.now() + APPLE_NONCE_TTL_MS)),
+  c.json(
+    await issueAppleNonce(c.env.JWT_SECRET, Date.now() + APPLE_NONCE_TTL_MS),
+  ),
 );
 app.post("/api/auth/login", async (c) => {
   const rawBody = await readLimitedText(c.req.raw, MAX_LOGIN_BODY_BYTES);
@@ -137,6 +165,11 @@ app.post("/api/auth/login", async (c) => {
       .object({ email: z.email() })
       .parse(await verified.json())
       .email.toLowerCase();
+  } else if (body.emailToken && c.env.TRIAL_LOGIN_GRANTS) {
+    const email = await consumeTrialGrant(c.env.DB, c.env.TRIAL_LOGIN_GRANTS, body.emailToken);
+    if (!email) return c.json({ error: "unauthorized" }, 401);
+    column = "email";
+    value = email;
   } else if (body.email && c.env.TEST_EMAIL_LOGIN === "1") {
     column = "email";
     value = body.email.toLowerCase();

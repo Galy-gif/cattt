@@ -1,3 +1,8 @@
+import {
+  offerNotification,
+  attachNotification,
+  type NotificationCandidate,
+} from "../notifications/store";
 import { appendEvent } from "../sync";
 import { z } from "zod";
 import type { SqlDriver } from "../storage/driver";
@@ -200,16 +205,26 @@ export function questionAllowed(
   runId: string,
   question: string,
 ) {
-  const t = db.queryOne<Ticket & { owner_member_id: string | null; kind_c: string }>(
+  const t = db.queryOne<
+    Ticket & { owner_member_id: string | null; kind_c: string }
+  >(
     "SELECT t.*,c.owner_member_id,c.kind kind_c FROM ticket_runs r JOIN tickets t ON t.id=r.ticket_id JOIN conversations c ON c.id=t.target_conversation_id AND c.status='active' WHERE r.run_id=?",
     [runId],
   );
-  if (!t) return false;
+  if (!t || !["running", "waiting_input"].includes(t.status)) return false;
   const v: View = {
     scope: t.kind_c === "dm" ? "dm" : "group",
     viewerMemberId: t.owner_member_id ?? t.creator_member_id,
   };
-  return !!publicationAllowed(db, t, v, clock.now(), { content: question }, Infinity, runId);
+  return !!publicationAllowed(
+    db,
+    { ...t, status: "running" },
+    v,
+    clock.now(),
+    { content: question },
+    Infinity,
+    runId,
+  );
 }
 export function submitWorkflowReport(
   db: SqlDriver,
@@ -244,6 +259,35 @@ export function submitWorkflowReport(
       };
     const recipients =
       c && publicationAllowed(db, t, v, now, report, quota, runId);
+    const spec = JSON.parse(t.spec_json);
+    const candidates =
+      c && recipients
+        ? recipients
+            .map((member) =>
+              offerNotification(db, clock, {
+                key: `workflow:${runId}:${member}`,
+                member,
+                conversation: c.id,
+                sourceKind: "workflow",
+                sourceId: runId,
+                version: runId,
+                category:
+                  t.kind === "reminder"
+                    ? "reminder"
+                    : t.kind === "delegation" &&
+                        !report.diaryDate &&
+                        !spec.origin
+                      ? "report"
+                      : "system",
+                reason: "workflow_result",
+                payload: { report },
+                notBefore: now,
+                expiresAt: now + 3 * 86400000,
+                requiresProactive: !!report.diaryDate || !!spec.origin,
+              }),
+            )
+            .filter((v): v is NotificationCandidate => !!v)
+        : [];
     let published: string | null = null;
     if (c && recipients)
       published = report.diaryDate
@@ -265,6 +309,20 @@ export function submitWorkflowReport(
       now,
       run.ticket_id,
     ]);
+    if (published)
+      for (const candidate of candidates)
+        attachNotification(db, clock, candidate, published, {
+          kind: report.diaryDate
+            ? "cat_diary"
+            : t.kind === "reminder"
+              ? "reminder"
+              : "report",
+          preview: report.diaryDate
+            ? "团子写好了今天的日记"
+            : t.kind === "reminder"
+              ? "约定时间到了"
+              : "你交给我的事有了进展",
+        });
     appendEvent(db, now, "ticket", run.ticket_id, t.creator_member_id);
     return published;
   });
@@ -413,4 +471,129 @@ export function notifyStalledTicket(
     )
   )
     return insertMessage(db, clock, dm, null, content, "done", null, null).id;
+}
+
+export function workflowCandidateCurrent(
+  db: SqlDriver,
+  clock: Clock,
+  c: NotificationCandidate,
+) {
+  const run = db.queryOne<{
+    ticket_id: string;
+    published_message_id: string | null;
+    status: string;
+  }>("SELECT * FROM ticket_runs WHERE run_id=?", [c.source_id]);
+  if (
+    !run ||
+    run.status !== "completed" ||
+    run.published_message_id !== c.message_id
+  )
+    return false;
+  const t = db.queryOne<Ticket>("SELECT * FROM tickets WHERE id=?", [
+    run.ticket_id,
+  ]);
+  if (!t || t.status !== "published") return false;
+  const conversation = db.queryOne<{
+    kind: "dm" | "group";
+    owner_member_id: string | null;
+  }>("SELECT * FROM conversations WHERE id=? AND status='active'", [
+    c.conversation_id,
+  ]);
+  if (!conversation) return false;
+  const report = reportSchema.safeParse(JSON.parse(c.payload_json).report);
+  if (!report.success) return false;
+  const permitted = publicationAllowed(
+    db,
+    { ...t, status: "running" },
+    {
+      scope: conversation.kind,
+      viewerMemberId: conversation.owner_member_id ?? t.creator_member_id,
+    },
+    clock.now(),
+    report.data,
+    Infinity,
+    c.source_id,
+  );
+  return !!permitted && permitted.includes(c.member_id);
+}
+
+export function publishTicketQuestion(
+  db: SqlDriver,
+  clock: Clock,
+  runId: string,
+  round: number,
+  question: string,
+) {
+  return db.transaction(() => {
+    const t = db.queryOne<Ticket>(
+      "SELECT t.* FROM tickets t JOIN ticket_runs r ON r.ticket_id=t.id WHERE r.run_id=? AND r.status='dispatched' AND t.status='waiting_input'",
+      [runId],
+    );
+    if (!t || !questionAllowed(db, clock, runId, question)) return;
+    const conversation = db.queryOne<{
+      id: string;
+      kind: "dm" | "group";
+      owner_member_id: string | null;
+    }>("SELECT * FROM conversations WHERE id=? AND status='active'", [
+      t.target_conversation_id,
+    ]);
+    if (!conversation) return;
+    const recipients =
+      conversation.kind === "dm"
+        ? [conversation.owner_member_id!]
+        : activeMembers(db).map((m) => m.id);
+    const now = clock.now();
+    const candidates = recipients
+      .map((member) =>
+        offerNotification(db, clock, {
+          key: `question:${runId}:${round}:${member}`,
+          member,
+          conversation: conversation.id,
+          sourceKind: "question",
+          sourceId: runId,
+          version: String(round),
+          category: "report",
+          reason: "needs_input",
+          payload: { question },
+          notBefore: now,
+          expiresAt: now + 3 * 86400000,
+          requiresProactive: JSON.parse(t.spec_json).origin === "triage",
+        }),
+      )
+      .filter((v): v is NotificationCandidate => !!v);
+    if (!candidates.length || candidates.some((c) => c.status !== "pending"))
+      return;
+    const message = insertMessage(
+      db,
+      clock,
+      conversation,
+      null,
+      question,
+      "done",
+      null,
+      null,
+    );
+    for (const candidate of candidates)
+      attachNotification(db, clock, candidate, message.id, {
+        kind: "report",
+        preview: "你交给我的事需要补充一点信息",
+      });
+    return { id: message.id, conversationId: conversation.id };
+  });
+}
+export function questionCandidateCurrent(
+  db: SqlDriver,
+  clock: Clock,
+  c: NotificationCandidate,
+) {
+  const t = db.queryOne<{ status: string; result_json: string | null }>(
+    "SELECT t.status,t.result_json FROM tickets t JOIN ticket_runs r ON r.ticket_id=t.id WHERE r.run_id=? AND r.status='dispatched'",
+    [c.source_id],
+  );
+  return (
+    !!t &&
+    t.status === "waiting_input" &&
+    String(JSON.parse(t.result_json ?? "{}").round ?? 0) === c.source_version &&
+    questionAllowed(db, clock, c.source_id, JSON.parse(c.payload_json).question)
+  );
 }

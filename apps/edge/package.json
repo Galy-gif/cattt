@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "node tools/test-runtime.mjs"
   },
   "dependencies": {
     "@cattt/core": "link:../../packages/core",

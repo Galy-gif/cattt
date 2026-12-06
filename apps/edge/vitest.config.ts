@@ -3,6 +3,7 @@ import {
   readD1Migrations,
 } from "@cloudflare/vitest-pool-workers";
 import { defineConfig } from "vitest/config";
+const connectorDue = new Date(Date.now() + 3600000).toISOString();
 const signing = await crypto.subtle.generateKey(
   { name: "ECDSA", namedCurve: "P-256" },
   true,
@@ -34,6 +35,11 @@ export default defineConfig({
       miniflare: {
         bindings: {
           TEST_EMAIL_LOGIN: "1",
+          CONNECTOR_PUBLIC_URL: "https://cattt.test",
+          GMAIL_CLIENT_ID: "gmail-client",
+          GMAIL_CLIENT_SECRET: "gmail-client-secret",
+          NOTION_CLIENT_ID: "notion-client",
+          NOTION_CLIENT_SECRET: "notion-client-secret",
           APPLE_CLIENT_IDS: "com.maomao.app,com.maomao.mac",
           APPLE_TEST_PRIVATE_JWK: applePrivJwk,
           JWT_SECRET: "local-only-test-signing-secret-32-bytes",
@@ -51,6 +57,66 @@ export default defineConfig({
           MIGRATIONS: await readD1Migrations("./migrations"),
         },
         serviceBindings: {
+          CONNECTOR_TRANSPORT: async (req) => {
+            const url = new URL(req.url);
+            if (
+              url.pathname.endsWith("/oauth/token") ||
+              url.hostname === "oauth2.googleapis.com"
+            ) {
+              return Response.json({
+                access_token: "private-access-token",
+                refresh_token: "private-refresh-token",
+                expires_in: 3600,
+                scope: "https://www.googleapis.com/auth/gmail.readonly",
+              });
+            }
+            if (
+              req.headers.get("authorization") !== "Bearer private-access-token"
+            )
+              return new Response(null, { status: 401 });
+            if (url.pathname.startsWith("/v1/pages/")) {
+              const due = connectorDue;
+              return Response.json({
+                id: url.pathname.split("/").at(-1),
+                url: "https://notion.so/" + url.pathname.split("/").at(-1),
+                last_edited_time: "2026-12-06T00:00:00Z",
+                properties: {
+                  Name: {
+                    type: "title",
+                    title: [{ plain_text: "MAT202 私有作业" }],
+                  },
+                  Due: { type: "date", date: { start: due } },
+                },
+              });
+            }
+            if (url.pathname.endsWith("/children"))
+              return Response.json({
+                results: [],
+                has_more: false,
+                next_cursor: null,
+              });
+            if (url.pathname.endsWith("/messages")) {
+              if (url.searchParams.get("q")?.includes("too-large"))
+                return Response.json({ messages: [], nextPageToken: "next" });
+              return Response.json({ messages: [{ id: "gmail-one" }] });
+            }
+            if (url.pathname.endsWith("/messages/gmail-one"))
+              return Response.json({
+                id: "gmail-one",
+                historyId: "1",
+                internalDate: String(Date.now()),
+                payload: {
+                  mimeType: "text/plain",
+                  headers: [{ name: "Subject", value: "课程变更" }],
+                  body: {
+                    data: Buffer.from(
+                      "MAT202 作业截止 2026-12-20 18:00",
+                    ).toString("base64url"),
+                  },
+                },
+              });
+            return new Response(null, { status: 404 });
+          },
           APPLE_JWKS_TRANSPORT: async () => {
             await new Promise((r) => setTimeout(r, 120));
             return Response.json({ keys: [applePubJwk] });
@@ -247,6 +313,33 @@ export default defineConfig({
                         finish_reason: "tool_calls",
                       },
                     ],
+                  }) +
+                  "\n\n",
+              );
+            }
+            if (
+              body.messages[0]?.content.includes("从授权生活资料提取")
+            ) {
+              return new Response(
+                "data: " +
+                  JSON.stringify({
+                    choices: [
+                      {
+                        delta: {
+                          content: JSON.stringify([
+                            {
+                              title: "MAT202 作业",
+                              category: "course",
+                              evidence: "MAT202 作业截止 2026-12-20 18:00",
+                              dates: [{ quote: "2026-12-20 18:00", role: "deadline" }],
+                              status: "open",
+                            },
+                          ]),
+                        },
+                        finish_reason: "stop",
+                      },
+                    ],
+                    usage: { prompt_tokens: 8, completion_tokens: 4 },
                   }) +
                   "\n\n",
               );

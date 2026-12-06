@@ -192,7 +192,7 @@ test("夜间授权日记分成员延后，摘录仅作者可见，围栏 JSON �
     catAllowed: true,
   });
   expect(claimTriage(db, clock, "night")).toHaveLength(0);
-  clock.time = Date.parse("2026-12-02T01:05Z");
+  clock.time = Date.parse("2026-12-02T01:00Z");
   expect(
     db.queryOne("SELECT run_at FROM scheduled_jobs WHERE id='triage'")?.run_at,
   ).toBe(clock.time);
@@ -257,7 +257,7 @@ test("夏令时切换后仍按纽约上午时间唤醒，提前触发的巡检�
   updateTimezone(db, clock.now(), "A", "America/New_York");
   setProactive(db, clock.now(), "A", true);
   expect(nextActiveWindow(db, "A", clock.now())).toBe(
-    Date.parse("2026-03-08T13:05Z"),
+    Date.parse("2026-03-08T13:00Z"),
   );
   expect(inboxStatus(db, "A", clock.now()).nextCheckinAt).toBe(
     Date.parse("2026-03-08T14:30Z"),
@@ -297,5 +297,5 @@ test("模型在安静时段才返回，恢复待处理并保留次日上午的�
   });
   expect(
     db.queryOne("SELECT run_at FROM scheduled_jobs WHERE id='triage'")?.run_at,
-  ).toBe(Date.parse("2026-12-02T01:05Z"));
+  ).toBe(Date.parse("2026-12-02T01:00Z"));
 });

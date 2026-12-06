@@ -1,3 +1,12 @@
+import { getNotificationPreferences } from "../notifications/preferences";
+import {
+  offerNotification,
+  attachNotification,
+  candidateReady,
+  cancelCandidate,
+  scheduleCandidate,
+  type NotificationCandidate,
+} from "../notifications/store";
 import { activeMembers } from "../storage/members";
 import { getSoul } from "../storage/soul-state";
 import { visibleMemories } from "../storage/memories";
@@ -16,7 +25,7 @@ import {
   localDay,
   scheduleCheckin,
 } from "./attention";
-import { publishProactive } from "./publication";
+import { publishProactive, readSource } from "./publication";
 
 type InboxEvent = {
   memberId: string;
@@ -74,7 +83,7 @@ function wakeTriage(db: SqlDriver, clock: Clock, at: number) {
     [at, JSON.stringify({ runId: uuidv7(clock) }), now, now],
   );
 }
-function stillRelevant(db: SqlDriver, e: EventRow) {
+export function stillRelevant(db: SqlDriver, e: EventRow) {
   if (!settings(db, e.member_id)?.allow_proactive) return false;
   const payload = JSON.parse(e.payload_json);
   return (
@@ -160,6 +169,7 @@ export function applyTriage(
   clock: Clock,
   batchId: string,
   raw: unknown,
+  evidence: Record<string, EvidenceStamp[]> = {},
 ) {
   const decisions = new Map(parseTriage(raw).map((d) => [d.eventId, d]));
   return db.transaction(() => {
@@ -215,10 +225,27 @@ export function applyTriage(
         d.draft &&
         allowSpeak({ db, now, memberId })
       ) {
-        const id = publishProactive(db, clock, memberId, target.id, d.draft);
-        if (id) {
-          countSpeak({ db, now, memberId });
-          published.push({ memberId, id });
+        const candidate = offerNotification(db, clock, {
+          key: `speak:${e.id}`,
+          member: memberId,
+          conversation: target.id,
+          sourceKind: "speak",
+          sourceId: e.id,
+          version: String(e.created_at),
+          category: "companion",
+          reason: d.reason,
+          payload: {
+            content: d.draft,
+            eventId: e.id,
+            evidence: evidence[e.id] ?? captureTriageEvidence(db, clock, e.id),
+          },
+          notBefore: now,
+          expiresAt: e.created_at + 86400000,
+          requiresProactive: true,
+        });
+        if (candidate) {
+          const output = publishSpeakCandidate(db, clock, candidate.id);
+          if (output) published.push(output);
         }
       }
     }
@@ -368,4 +395,137 @@ export function parseTriage(raw: unknown) {
     }
   }
   return decisionsSchema.safeParse(raw).data ?? [];
+}
+
+export function speakCandidateCurrent(
+  db: SqlDriver,
+  clock: Clock,
+  c: NotificationCandidate,
+) {
+  const e = db.queryOne<EventRow>(
+    "SELECT * FROM agent_events WHERE id=? AND member_id=?",
+    [c.source_id, c.member_id],
+  );
+  return (
+    !!e &&
+    String(e.created_at) === c.source_version &&
+    stillRelevant(db, e) &&
+    clock.now() < c.expires_at &&
+    (JSON.parse(c.payload_json).evidence ?? []).every(
+      (stamp: EvidenceStamp) => {
+        const row = readSource(
+          db,
+          { scope: "dm", viewerMemberId: c.member_id },
+          stamp,
+          clock.now(),
+          false,
+        );
+        if (!row) return false;
+        if (stamp.type === "message")
+          return (
+            db.queryOne<{ updated_at: number }>(
+              "SELECT updated_at FROM messages WHERE id=?",
+              [stamp.id],
+            )?.updated_at === stamp.rev
+          );
+        return true;
+      },
+    )
+  );
+}
+export function publishSpeakCandidate(db: SqlDriver, clock: Clock, id: string) {
+  return db.transaction(() => {
+    const c = db.queryOne<NotificationCandidate>(
+      "SELECT * FROM notification_candidates WHERE id=?",
+      [id],
+    );
+    if (!c || c.status !== "pending") return;
+    if (!speakCandidateCurrent(db, clock, c)) {
+      cancelCandidate(db, clock.now(), id, "source_invalid");
+      return;
+    }
+    if (!candidateReady(db, clock, c)) {
+      const fresh = db.queryOne<NotificationCandidate>(
+        "SELECT * FROM notification_candidates WHERE id=?",
+        [id],
+      )!;
+      if (fresh.status === "pending")
+        scheduleCandidate(db, clock.now(), id, fresh.not_before);
+      return;
+    }
+    // Avoid a stream of companion messages even when no OS push is sent.
+    const last = db.queryOne<{ at: number | null }>(
+      "SELECT max(updated_at) at FROM notification_candidates WHERE member_id=? AND category='companion' AND status='published'",
+      [c.member_id],
+    )?.at;
+    const reduced = !!db.queryOne(
+      "SELECT 1 FROM notification_category_preferences WHERE member_id=? AND category='companion' AND reduced=1",
+      [c.member_id],
+    );
+    const interval =
+      Math.max(
+        getNotificationPreferences(db, c.member_id).companionIntervalMinutes,
+        reduced ? 1440 : 0,
+      ) * 60000;
+    if (last != null && last + interval > clock.now()) {
+      const at = nextActiveWindow(db, c.member_id, last + interval);
+      if (at >= c.expires_at) {
+        cancelCandidate(db, clock.now(), id, "companion_cooldown");
+        return;
+      }
+      db.exec(
+        "UPDATE notification_candidates SET not_before=?,mode='wait',decision_reason='companion_cooldown' WHERE id=?",
+        [at, id],
+      );
+      scheduleCandidate(db, clock.now(), id, at);
+      return;
+    }
+    const content = JSON.parse(c.payload_json).content;
+    const message = publishProactive(
+      db,
+      clock,
+      c.member_id,
+      c.conversation_id,
+      content,
+    );
+    if (!message) {
+      cancelCandidate(db, clock.now(), id, "publication_denied");
+      return;
+    }
+    attachNotification(db, clock, c, message, {
+      kind: "proactive",
+      preview: "团子在小院里给你留了句话",
+    });
+    countSpeak({ db, now: clock.now(), memberId: c.member_id });
+    return { memberId: c.member_id, id: message };
+  });
+}
+
+export type EvidenceStamp = {
+  type: "memory" | "message" | "diary";
+  id: string;
+  rev: number;
+};
+export function captureTriageEvidence(
+  db: SqlDriver,
+  clock: Clock,
+  eventId: string,
+): EvidenceStamp[] {
+  const e = db.queryOne<EventRow>("SELECT * FROM agent_events WHERE id=?", [
+    eventId,
+  ]);
+  if (!e) return [];
+  const view = { scope: "dm" as const, viewerMemberId: e.member_id };
+  const refs: EvidenceStamp[] = visibleMemories(db, view, clock.now()).map(
+    (m) => ({ type: "memory", id: m.id, rev: m.updated_at }),
+  );
+  for (const m of db.query<{ id: string; updated_at: number }>(
+    "SELECT m.id,m.updated_at FROM messages m JOIN conversations c ON c.id=m.conversation_id WHERE c.kind='dm' AND c.owner_member_id=? AND m.status='done' ORDER BY m.created_at DESC,m.rowid DESC LIMIT 4",
+    [e.member_id],
+  ))
+    refs.push({ type: "message", id: m.id, rev: m.updated_at });
+  const payload = JSON.parse(e.payload_json);
+  if (e.source === "diary_shared" && payload.id)
+    refs.push({ type: "diary", id: payload.id, rev: payload.rev });
+  return refs;
 }

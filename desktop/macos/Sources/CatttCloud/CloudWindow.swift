@@ -46,6 +46,7 @@ import UniformTypeIdentifiers
   @State private var code = ""
 
   @State private var proactive: Bool?
+  @State private var showsNotificationPreferences = false
   @State private var diaryDraft = ""
   @State private var diaryCatAllowed = true
 
@@ -727,6 +728,10 @@ import UniformTypeIdentifiers
         }
       }
 
+      if rooms.first(where: { $0.id == roomId })?.isGroup == false, let member = controller.currentUserId {
+        LifeChatEntry(api: controller.session.api, memberId: member)
+      }
+
       // 气泡消息流
       ScrollViewReader { scroller in
         ScrollView {
@@ -767,7 +772,9 @@ import UniformTypeIdentifiers
             } else {
               ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
                 let startsGroup = index == 0 || messages[index - 1].senderName != message.senderName
-                chatBubbleRow(message, showsSender: startsGroup)
+                ProactiveMessageView(api:controller.session.api,id:message.id,proactive:message.proactive,canStop:message.canStopReminding,canReduce:message.canReduceFrequency,hidden:message.hidden,reviewState:message.reviewState,correctedContent:message.correctedContent,original:message.correctionOriginal,quote:{ draft="回复这条消息：\n> \(message.content)\n\n" },refresh:{ try? await controller.session.refresh() }) {
+                  chatBubbleRow(message, showsSender: startsGroup)
+                }
                   .padding(.top, index == 0 ? 0 : (startsGroup ? 14 : 4))
                   .id(message.id)
               }
@@ -1337,6 +1344,8 @@ import UniformTypeIdentifiers
 
         MacCard(padding: 18) {
           VStack(alignment: .leading, spacing: 6) {
+            Button("主动通知 · 时段与频率") { showsNotificationPreferences=true }
+              .sheet(isPresented:$showsNotificationPreferences) { NotificationPreferencesView(api:controller.session.api) }
             Toggle("允许团子主动找我", isOn: Binding(get: { proactive == true }, set: { value in
               runAction("proactive") {
                 proactive = try await controller.session.api.setProactive(value).allowProactive

@@ -14,6 +14,13 @@ public struct CloudProjectedMessage: Identifiable, Equatable {
   public let createdAt: Int
   public let clientOpId: String?
   public let isPending: Bool
+  public var proactive = false
+  public var canReduceFrequency = true
+  public var canStopReminding = false
+  public var hidden = false
+  public var reviewState: String? = nil
+  public var correctedContent: String? = nil
+  public var correctionOriginal: String? = nil
 }
 
 public struct CloudProjectedDiary: Identifiable, Equatable {
@@ -126,7 +133,14 @@ public enum CloudProjection {
           status: status,
           createdAt: createdAt,
           clientOpId: clientOpId,
-          isPending: false))
+          isPending: false,
+          proactive: row["proactive"] == .bool(true),
+          canReduceFrequency: row["can_reduce_frequency"] != .bool(false),
+          canStopReminding: row["can_stop_reminding"] == .bool(true),
+          hidden: row["hidden"] == .bool(true),
+          reviewState: { if case .string(let v)=row["review_state"] { return v }; return nil }(),
+          correctedContent: { if case .string(let v)=row["corrected_content"] { return v }; return nil }(),
+          correctionOriginal: { if case .string(let v)=row["correction_original"] { return v }; return nil }()))
     }
 
     // Project live streaming turns initiated by partner before sync fetches the message row.

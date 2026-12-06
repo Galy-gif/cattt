@@ -32,10 +32,12 @@ export function inspectWorkers(db: SqlDriver, clock: Clock) {
         " AND (SELECT max(s.started_at,CASE WHEN r.updated_at>r.created_at THEN r.updated_at ELSE 0 END,coalesce((SELECT max(created_at) FROM ticket_steps WHERE run_id=r.run_id),0)) FROM ticket_run_starts s WHERE s.run_id=r.run_id)<?",
       [now - interval],
     );
-    const notifications: { member: string; id: string }[] = [];
+    const notifications: { member: string; id: string; ticketId: string }[] =
+      [];
     for (const t of stale) {
       const id = notifyStalledTicket(db, clock, t.id);
-      if (id) notifications.push({ member: t.creator_member_id, id });
+      if (id)
+        notifications.push({ member: t.creator_member_id, id, ticketId: t.id });
       db.exec(
         "UPDATE ticket_runs SET status='rejected',updated_at=? WHERE run_id=?",
         [now, t.run_id],

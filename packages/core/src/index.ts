@@ -20,7 +20,7 @@ export * from "./household/household-service";
 export * from "./world/behavior";
 export * from "./world/yard";
 export { refreshProfileCards } from "./memory/profile-cards";
-export { workflowSnapshot, questionAllowed } from "./household/publication";
+export { workflowSnapshot, questionAllowed, publishTicketQuestion } from "./household/publication";
 export * from "./storage/web-requests";
 export * from "./web/types";
 export * from "./web/deepseek";
@@ -31,3 +31,14 @@ export * from "./household/triage";
 export * from "./household/attention";
 export * from "./household/worker";
 export * from "./household/worker-jobs";
+
+export * from "./life/types";
+export * from "./life/store";
+export * from "./life/extract";
+
+export * from "./notifications/store";
+
+export * from "./household/notification-control";
+
+export * from "./notifications/preferences";
+export * from "./notifications/feedback";

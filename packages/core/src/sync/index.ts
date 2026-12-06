@@ -1,3 +1,4 @@
+import { projectMessage } from "../notifications/message-state";
 import type { SqlDriver } from "../storage/driver";
 import {
   assertViewer,
@@ -39,11 +40,12 @@ function project(db: SqlDriver, v: View, e: Event, now: number) {
     }
     case "message": {
       const g = conversationGate(v);
-      return db.queryOne(
+      const row = db.queryOne<{ id: string }>(
         "SELECT m.* FROM messages m JOIN conversations c ON m.conversation_id=c.id WHERE m.id=? AND " +
           g.sql,
         [id, ...g.args],
       );
+      return row ? projectMessage(db, v.viewerMemberId, row) : null;
     }
     case "diary":
       return db.queryOne(

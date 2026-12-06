@@ -1,4 +1,6 @@
 import type { SqlDriver } from "./driver";
+import { migrateNotifications } from "../notifications/schema";
+import { migrateLife } from "../life/schema";
 const statements = [
   `CREATE TABLE IF NOT EXISTS members (
   id TEXT PRIMARY KEY,                 
@@ -211,5 +213,7 @@ const statements = [
 export function applyHouseholdMigrations(db: SqlDriver) {
   db.transaction(() => {
     for (const sql of statements) db.exec(sql);
+    migrateLife(db);
+    migrateNotifications(db);
   });
 }

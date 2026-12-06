@@ -8,6 +8,10 @@ export async function notifyPublished(
     kind: "proactive" | "cat_diary" | "report" | "reminder";
     conversationId: string;
     preview?: string;
+    stillValid?: () => boolean;
+    deliveryId?: string;
+    acceptedDevice?: (hash: string) => boolean;
+    recordAcceptedDevice?: (hash: string) => void;
   },
 ) {
   const {
@@ -16,7 +20,9 @@ export async function notifyPublished(
     APNS_KEY_ID: kid,
     APNS_TOPIC: topic,
   } = env;
-  if (!pem || !iss || !kid || !topic) return;
+  if (!pem || !iss || !kid || !topic) return "unavailable" as const;
+  let accepted = 0,
+    retry = false;
   const alert =
     route &&
     (Array.from(route.preview?.trim() ?? "")
@@ -62,18 +68,41 @@ export async function notifyPublished(
       .bind(id)
       .all<{ apns_token: string; environment: string; updated_at: number }>();
     for (const t of tokens.results) {
+      if (route?.stillValid && !route.stillValid()) return "cancelled" as const;
+      const deviceHash = Array.from(
+        new Uint8Array(
+          await crypto.subtle.digest(
+            "SHA-256",
+            new TextEncoder().encode(
+              t.environment + ":" + t.apns_token + ":" + t.updated_at,
+            ),
+          ),
+        ),
+      )
+        .map((x) => x.toString(16).padStart(2, "0"))
+        .join("");
+      if (route?.acceptedDevice?.(deviceHash)) {
+        accepted++;
+        continue;
+      }
+      if (route?.stillValid && !route.stillValid()) return "cancelled" as const;
       const transport = env.APNS_TRANSPORT;
       const send = transport ? transport.fetch.bind(transport) : fetch;
       const response = await send(
         `https://api${t.environment === "sandbox" ? ".sandbox" : ""}.push.apple.com/3/device/${encodeURIComponent(t.apns_token)}`,
         {
           method: "POST",
+          signal: AbortSignal.timeout(15000),
           redirect: "manual",
           headers: {
             authorization: "bearer " + jwt,
             "apns-topic": topic,
             "apns-push-type": alert ? "alert" : "background",
             "apns-priority": alert ? "10" : "5",
+            ...(route?.deliveryId && {
+              "apns-id": route.deliveryId,
+              "apns-collapse-id": entityId,
+            }),
           },
           body: JSON.stringify({
             aps: alert
@@ -87,6 +116,11 @@ export async function notifyPublished(
           }),
         },
       ).catch(() => undefined); // 离线设备仍可通过增量同步读取结果。
+      if (response?.ok) {
+        accepted++;
+        route?.recordAcceptedDevice?.(deviceHash);
+      } else if (!response || response.status === 429 || response.status >= 500)
+        retry = true;
       if (
         response?.status === 410 ||
         (response?.status === 400 &&
@@ -100,4 +134,9 @@ export async function notifyPublished(
           .run();
     }
   }
+  return retry
+    ? ("retry" as const)
+    : accepted
+      ? ("accepted" as const)
+      : ("unavailable" as const);
 }

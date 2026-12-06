@@ -10,9 +10,10 @@ struct CloudV3Sheet: View {
 
     @State private var showEndpointEditor = false
     @State private var endpointText = ""
-    @State private var loginTab: LoginTab = .email
+    @State private var loginTab: LoginTab = .invitation
     @State private var nickname = ""
     @State private var email = ""
+    @State private var trialInvitation = ""
     @State private var appleIdentityToken = ""
     @State private var appleNonce = ""
     @State private var inviteInput = ""
@@ -23,6 +24,8 @@ struct CloudV3Sheet: View {
     @State private var byokFast = ""
     @State private var showByokEditor = false
     @State private var confirmDiscardLogout = false
+    @State private var showsLife = false
+    @State private var showsNotificationPreferences = false
     @State private var proactive: Bool?
     @State private var savingProactive = false
     @State private var copiedInvite = false
@@ -70,6 +73,7 @@ struct CloudV3Sheet: View {
     }
 
     private enum LoginTab: String, CaseIterable {
+        case invitation = "试用邀请"
         case email = "邮箱登录"
         case apple = "Apple 凭证"
     }
@@ -99,6 +103,12 @@ struct CloudV3Sheet: View {
                     } else {
                         householdReadySection
                         proactiveSection
+                        Button("主动通知 · 时段与频率") { showsNotificationPreferences = true }
+                            .sheet(isPresented:$showsNotificationPreferences) {
+                                if let bridge=store.cloudV3 { NotificationPreferencesView(api:bridge.session.api) }
+                            }
+                        Button("替我惦记 · 连接与提醒") { showsLife = true }
+                            .font(Typo.sans(14.5)).foregroundStyle(Palette.ink)
                         byokSection
                     }
 
@@ -120,6 +130,9 @@ struct CloudV3Sheet: View {
                         .font(Typo.sans(15))
                         .foregroundStyle(Palette.ink2)
                 }
+            }
+            .sheet(isPresented: $showsLife) {
+                if let bridge = store.cloudV3 { LifeConnectionsView(api: bridge.session.api) }
             }
             .preferredColorScheme(.light)
             .onAppear {
@@ -227,7 +240,14 @@ struct CloudV3Sheet: View {
                             .textContentType(.nickname)
                     }
                     ListDivider()
-                    if loginTab == .email {
+                    if loginTab == .invitation {
+                        fieldRow(label: "凭证") {
+                            SecureField("粘贴试用邀请凭证", text: $trialInvitation)
+                                .font(Typo.sans(14.5))
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                        }
+                    } else if loginTab == .email {
                         fieldRow(label: "邮箱") {
                             TextField("输入邮箱地址", text: $email)
                                 .font(Typo.sans(14.5))
@@ -267,6 +287,7 @@ struct CloudV3Sheet: View {
 
     private var canSubmitLogin: Bool {
         switch loginTab {
+        case .invitation: return !trialInvitation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         case .email: return !email.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         case .apple: return !appleIdentityToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
@@ -276,6 +297,9 @@ struct CloudV3Sheet: View {
         guard store.setCloudV3Endpoint(endpointText) else { return }
         let name = nickname.trimmingCharacters(in: .whitespacesAndNewlines)
         switch loginTab {
+        case .invitation:
+            store.loginCloudV3(.emailToken(trialInvitation.trimmingCharacters(in: .whitespacesAndNewlines)), nickname: name)
+            trialInvitation = ""
         case .email:
             store.loginCloudV3(.email(email.trimmingCharacters(in: .whitespacesAndNewlines)), nickname: name)
         case .apple:

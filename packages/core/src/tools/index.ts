@@ -1,3 +1,5 @@
+import { messageFeedbackTools } from "./message-feedback";
+import { lifeTools } from "./life";
 import { assertViewer } from "../context/visibility";
 import type { Clock } from "../ids";
 import { providers, type ProviderId } from "../llm/providers";
@@ -45,7 +47,7 @@ const workerTools = [
     },
   ),
 ];
-const specs = [...workerTools, ...reads, ...ticketTools, ...webTools].sort(
+const specs = [...workerTools, ...reads, ...ticketTools, ...lifeTools, ...messageFeedbackTools, ...webTools].sort(
   (a, b) => a.name.localeCompare(b.name, "en"),
 );
 export class ToolFactory {

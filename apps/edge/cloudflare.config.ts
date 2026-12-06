@@ -5,6 +5,11 @@ const d1Id = process.env.CATTT_D1_ID ?? "00000000-0000-0000-0000-000000000000";
 const stage = process.env.CATTT_STAGE;
 const suffix = stage ? `-${stage}` : "";
 const worker = `cattt-edge${suffix}`;
+const connectorVariables = Object.fromEntries(
+  ["CONNECTOR_PUBLIC_URL", "GMAIL_CLIENT_ID", "NOTION_CLIENT_ID"].flatMap((name) =>
+    process.env[name] ? [[name, bindings.text(process.env[name]!)]] : [],
+  ),
+);
 
 export default defineConfig({
   worker: {
@@ -13,6 +18,7 @@ export default defineConfig({
     observability: { enabled: true },
     entrypoint: "src/index.ts",
     env: {
+      ...connectorVariables,
       DB: bindings.d1({
         name: `cattt-control${suffix}`,
         id: d1Id,

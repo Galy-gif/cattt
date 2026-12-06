@@ -9,6 +9,7 @@ import Foundation
   public private(set) var pendingOps: [PendingOp] = []
   public private(set) var exhaustedHistory: Set<String> = []
   public private(set) var stream = TurnStreamAccumulator()
+  public var onNotificationReady: ((String) -> Void)?
   public var onWorkflowPublished: ((String) -> Void)?
   public var changed: (() -> Void)?
   public var projectYard: ((YardIntent) async throws -> Void)?
@@ -308,6 +309,7 @@ import Foundation
     {
       scheduleRealtimeSync(generation: generation)
     }
+    if event.type == "notification.ready", let id = event.id { onNotificationReady?(id) }
     if event.type == "workflow.published", let id = event.id { onWorkflowPublished?(id) }
     if ["workflow.published", "turn.done", "turn.cancelled", "turn.failed"].contains(event.type) {
       streamVersion &+= 1

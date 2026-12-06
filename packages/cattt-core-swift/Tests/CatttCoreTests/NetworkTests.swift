@@ -73,6 +73,28 @@ final class NetworkTests: XCTestCase {
       return (200, reply)
     }
   }
+  func testLifeRoutesAndDateLessItem() async throws {
+    let overview = #"{"connections":[],"items":[{"id":"i","title":"课程","category":"course","status":"open","sourceURL":"https://notion.so/a","evidence":"明天交","connectionId":"c","dueAt":null,"dateOnly":false}],"available":{"gmail":false,"notion":true}}"#
+    expect("GET", "life", overview)
+    let state = try await api.lifeOverview()
+    XCTAssertNil(state.items.first?.dueAt)
+    XCTAssertEqual(state.available["notion"], true)
+    expect("POST", "life/items/i/respond", #"{"ok":true}"#, body: ["action": .string("done")])
+    _ = try await api.respondLife("i", action: "done")
+    expect("POST", "life/items/i/respond", #"{"ok":true}"#, body: ["action": .string("snooze"), "until": .int(2000)])
+    _ = try await api.respondLife("i", action: "snooze", until: 2000)
+    expect("PUT", "life/connections/c/categories", #"{"ok":true}"#, body: ["categories": .array([])])
+    _ = try await api.setLifeCategories("c", categories: [])
+    expect("POST", "life/connections/c/disconnect", #"{"ok":true}"#)
+    _ = try await api.disconnectLife("c")
+    do { _ = try await api.respondLife("../other", action: "done"); XCTFail("path accepted") } catch {}
+  }
+  func testNotionLinkScopeIsExplicit() throws {
+    let id = "0123456789abcdef0123456789abcdef"
+    XCTAssertEqual(try LifeScope.notionIDs("https://www.notion.so/Course-" + id + "?v=ignored"), [id])
+    XCTAssertThrowsError(try LifeScope.notionIDs("https://evil.example/" + id))
+    XCTAssertThrowsError(try LifeScope.notionIDs("http://notion.so/" + id))
+  }
   func testRoutes() async throws {
     expect("GET", "settings", #"{"allowProactive":false}"#)
     let initial = try await api.settings()

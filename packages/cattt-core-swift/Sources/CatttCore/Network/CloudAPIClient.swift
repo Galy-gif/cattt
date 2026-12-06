@@ -16,7 +16,7 @@ public enum YardAction {
   }
 }
 
-public struct MemberSettings: Decodable { public let allowProactive: Bool }
+public struct MemberSettings: Decodable { public let allowProactive: Bool; public let notifications: NotificationPreferences? }
 
 public struct CloudAPIClient {
   public let auth: AuthClient
@@ -40,7 +40,7 @@ public struct CloudAPIClient {
       }
     }
   }
-  private func component(_ id: String) throws -> String {
+  func component(_ id: String) throws -> String {
     guard !id.isEmpty, id != ".", id != "..", !id.contains("/") else { throw CloudError.invalid }
     return id
   }

@@ -37,14 +37,22 @@ import UserNotifications
     self.baseURL = baseURL
     self.endpointKey = CloudEndpointKey.canonical(baseURL)
     session = try CloudSession(baseURL: baseURL, path: path, tokens: tokens, session: transport)
-    session.onWorkflowPublished = { id in
-      guard Bundle.main.bundleIdentifier != nil, Bundle.main.bundleURL.pathExtension == "app",
+    session.onNotificationReady = { [weak self] id in
+      guard let self, Bundle.main.bundleIdentifier != nil, Bundle.main.bundleURL.pathExtension == "app",
             NSApp?.isActive == false else { return }
-      let content = UNMutableNotificationContent()
-      content.title = "团子"
-      content.body = "小院里有一条新消息"
-      let request = UNNotificationRequest(identifier: id, content: content, trigger: nil)
-      Task { try? await UNUserNotificationCenter.current().add(request) }
+      Task { @MainActor in
+        do {
+          let permission = try await self.session.api.localNotificationPermission(id)
+          guard permission.allowed, let message = permission.messageId, NSApp?.isActive == false else { return }
+          let receiptKey="cattt-notification-" + self.endpointKey + "-" + id
+          guard !UserDefaults.standard.bool(forKey:receiptKey) else { return }
+          let content=UNMutableNotificationContent()
+          content.title="团子"; content.body="小院里有一条新消息"
+          content.userInfo=["messageId":message]
+          try await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier:id,content:content,trigger:nil))
+          UserDefaults.standard.set(true,forKey:receiptKey)
+        } catch { /* Sync still preserves the message; no local bypass on authorization failure. */ }
+      }
     }
     session.changed = { [weak self] in self?.objectWillChange.send() }
   }

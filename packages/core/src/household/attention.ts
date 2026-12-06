@@ -1,3 +1,4 @@
+import { preferredWindow } from "../notifications/preferences";
 import type { SqlDriver } from "../storage/driver";
 
 export function setProactive(
@@ -60,10 +61,7 @@ export function localDay({ db, memberId, now }: Recipient) {
 }
 export function allowSpeak(r: Recipient) {
   if (!settings(r.db, r.memberId)?.allow_proactive) return false;
-  return !r.db.queryOne(
-    "SELECT 1 FROM attention_daily WHERE member_id=? AND day=? AND speaks>=1",
-    [r.memberId, localDay(r).day],
-  );
+  return true;
 }
 export function countSpeak(r: Recipient) {
   r.db.exec(
@@ -123,14 +121,7 @@ export function localAppointment(
   return at;
 }
 export function nextActiveWindow(db: SqlDriver, memberId: string, now: number) {
-  const { hour } = localDay({ db, memberId, now });
-  if (hour >= 9 && hour < 22) return now;
-  return nextLocalTime(
-    now,
-    settings(db, memberId)?.tz ?? "Asia/Shanghai",
-    9,
-    5,
-  );
+  return preferredWindow(db, memberId, now);
 }
 export function scheduleCheckin(
   db: SqlDriver,
@@ -182,6 +173,14 @@ export function inboxStatus(db: SqlDriver, memberId: string, now: number) {
       "SELECT count(*) n FROM agent_events WHERE member_id=? AND status='pending'",
       [memberId],
     )!.n,
+    notificationPlans: db.query(
+      "SELECT source_kind,category,reason,status,mode,decision_reason,not_before,expires_at FROM notification_candidates WHERE member_id=? ORDER BY created_at DESC LIMIT 20",
+      [memberId],
+    ),
+    deliveries: db.query(
+      "SELECT status,attempts,accepted_at,read_at,last_error FROM notification_deliveries WHERE member_id=? ORDER BY created_at DESC LIMIT 20",
+      [memberId],
+    ),
     recentDecisions: db.query(
       "SELECT source,processed_at AS at,json_extract(decision_json,'$.decision') AS decision FROM agent_events WHERE member_id=? AND decision_json IS NOT NULL ORDER BY processed_at DESC,id DESC LIMIT 5",
       [memberId],

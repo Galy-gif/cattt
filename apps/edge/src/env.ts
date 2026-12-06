@@ -1,4 +1,10 @@
 import type { HouseholdDO } from "./do/household-do";
+// Durable Workflow data contract; RPC adds its disposer only at runtime.
+export interface GeneratedReport {
+  content: string;
+  diaryDate?: string;
+  needsSupplement?: boolean;
+}
 export interface JobParams {
   objectId: string;
   runId: string;
@@ -17,6 +23,12 @@ export interface Env {
   EXTRACT_MEMORY_WORKFLOW: Workflow<JobParams>;
   DAILY_CAT_DIARY_WORKFLOW: Workflow<JobParams>;
   DELEGATION_WORKFLOW: Workflow<JobParams>;
+  CONNECTOR_TRANSPORT?: Fetcher;
+  CONNECTOR_PUBLIC_URL?: string;
+  GMAIL_CLIENT_ID?: string;
+  GMAIL_CLIENT_SECRET?: string;
+  NOTION_CLIENT_ID?: string;
+  NOTION_CLIENT_SECRET?: string;
   JWT_SECRET: string;
   CATTT_KEK_V1: string;
   TEST_EMAIL_LOGIN?: string;
@@ -24,6 +36,7 @@ export interface Env {
   APPLE_JWKS_TRANSPORT?: Fetcher;
   APPLE_VERIFIER?: Fetcher;
   EMAIL_VERIFIER?: Fetcher;
+  TRIAL_LOGIN_GRANTS?: string;
   MODEL_TRANSPORT?: Fetcher;
   APNS_TRANSPORT?: Fetcher;
   APNS_TEAM_ID?: string;

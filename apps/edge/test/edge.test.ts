@@ -432,6 +432,67 @@ it("托付 Workflow 等待补充后经 DO 发布，每日猫日记走同一闸�
     ).toBe("completed");
   }
 });
+it("单轮 Workflow 的生成与补充再生成保留 RPC 结果生命周期", async () => {
+  const h = await home();
+  await json(api("byok", h.a.accessToken, config, "PUT"));
+  const { id: diaryId } = await json<{ id: string }>(
+    api(
+      "diaries",
+      h.a.accessToken,
+      {
+        date: "2026-12-06",
+        content: "想出门",
+        catAllowed: true,
+      },
+      "PUT",
+    ),
+  );
+  const runId = await runInDurableObject(h.stub, (_, state) =>
+    dispatchTicket(new DoSqlDriver(state.storage), systemClock, {
+      creator: h.a.userId,
+      target: h.dm,
+      kind: "relay",
+      sources: [{ type: "diary", id: diaryId, rev: 1 }],
+    }),
+  );
+  const instance = await env.DELEGATION_WORKFLOW.create({
+    id: runId,
+    params: { runId, objectId: h.stub.id.toString() },
+  });
+  await expect
+    .poll(
+      () =>
+        runInDurableObject(
+          h.stub,
+          (_, state) =>
+            state.storage.sql
+              .exec(
+                "SELECT t.status FROM tickets t JOIN ticket_runs r ON r.ticket_id=t.id WHERE r.run_id=?",
+                runId,
+              )
+              .one().status,
+        ),
+      { timeout: 10000 },
+    )
+    .toBe("waiting_input");
+  await instance.sendEvent({
+    type: "user-supplement",
+    payload: { content: "九点" },
+  });
+  await expect
+    .poll(async () => (await instance.status()).status, { timeout: 10000 })
+    .toBe("complete");
+  const row = await runInDurableObject(h.stub, (_, state) =>
+    state.storage.sql
+      .exec(
+        "SELECT r.status,m.content FROM ticket_runs r JOIN messages m ON m.id=r.published_message_id WHERE r.run_id=?",
+        runId,
+      )
+      .one(),
+  );
+  expect(row.status).toBe("completed");
+  expect(row.content).toContain("去公园");
+});
 it("消息防抖经 Alarm 派发抽取 Workflow 并排定到期回收", async () => {
   const h = await home();
   await json(api("byok", h.a.accessToken, config, "PUT"));

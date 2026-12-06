@@ -3,7 +3,7 @@ import {
   type WorkflowEvent,
   type WorkflowStep,
 } from "cloudflare:workers";
-import type { Env, JobParams } from "../env";
+import type { Env, JobParams, GeneratedReport } from "../env";
 import type { Supplement, WorkerOutcome } from "@cattt/core";
 export class DelegationWorkflow extends WorkflowEntrypoint<Env, JobParams> {
   async run({ payload }: WorkflowEvent<JobParams>, step: WorkflowStep) {
@@ -62,20 +62,16 @@ export class DelegationWorkflow extends WorkflowEntrypoint<Env, JobParams> {
           }
         }
       }
+      // Preserve the RPC result's disposer across the step boundary. Rebuilding
+      // a plain object here drops its lifetime link and leaves workerd requests hanging.
       const initial =
         payload.report ??
         (payload.needsSupplement
           ? null
-          : await step.do("generate", async () => {
-              const r = await actor.generateReport(payload.runId);
-              return r
-                ? {
-                    content: r.content,
-                    diaryDate: r.diaryDate,
-                    needsSupplement: r.needsSupplement,
-                  }
-                : null;
-            }));
+          : await step.do<GeneratedReport | null>(
+              "generate",
+              async () => await actor.generateReport(payload.runId),
+            ));
       let report = initial;
       if (
         payload.needsSupplement ||
@@ -91,20 +87,15 @@ export class DelegationWorkflow extends WorkflowEntrypoint<Env, JobParams> {
         await step.do("resume", () => actor.waiting(payload.runId, false));
         report = payload.needsSupplement
           ? event.payload
-          : await step.do("regenerate", async () => {
-              const r = await actor.generateReport(
-                payload.runId,
-                undefined,
-                event.payload.content,
-              );
-              return r
-                ? {
-                    content: r.content,
-                    diaryDate: r.diaryDate,
-                    needsSupplement: r.needsSupplement,
-                  }
-                : null;
-            });
+          : await step.do<GeneratedReport | null>(
+              "regenerate",
+              async () =>
+                await actor.generateReport(
+                  payload.runId,
+                  undefined,
+                  event.payload.content,
+                ),
+            );
       }
       if (!report || ("needsSupplement" in report && report.needsSupplement))
         throw Error("托付信息不足");

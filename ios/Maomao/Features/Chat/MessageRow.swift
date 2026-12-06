@@ -61,7 +61,7 @@ struct MessageRow: View {
                     }
                 }
                 .contentShape(.contextMenuPreview, bubbleShape)
-                .contextMenu { menu }
+                .contextMenu { if !message.proactive { menu } }
                 // 旁白逐条读气泡时先说是谁说的；左右位置对读屏用户不存在。
                 .accessibilityElement(children: .combine)
                 .accessibilityLabel("\(message.isCat ? store.catName : (parsed.sender ?? "我"))：\(parsed.body)")
