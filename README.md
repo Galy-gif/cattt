@@ -1,172 +1,90 @@
 # Cattt · 猫猫
 
-Cattt 是支持双人协作的 Personal Agent，以 3D 猫咪“团子”承接个人工作与日常事务，并在用户授权范围内协助两人沟通与共同安排。支持 iOS 和 macOS。
+> 2026-12-07 主线统一采用云端架构，并合入本地新增的 Gmail / Notion 本人生活提醒、通知偏好和轻量消息反馈；代码与隔离验证已完成，2026-12-07 两来源真实授权与同步成功，DeepSeek 已验证；日期语义与多次补课已修复并复验，模拟器通知展示与点击跳转通过，真机推送暂缓。[范围与验收](docs/方案/Gmail与Notion生活提醒-实施与验收-2026-12-06.md)。
+Cattt 是支持双人协作的 Personal Agent，以 3D 猫咪“团子”承接个人事务、生活提醒与两人的共同安排，支持 iOS 和 macOS。团子住在毛毡 3D 小院里，有自己的性格、作息和小情绪。
 
-当前开发主线是 `host/` 的 Bun + SQLite 宿主、SwiftUI 客户端与 Three.js 小院；本地版由用户自己的 Mac 运行宿主。`server/` 的 Node.js / PostgreSQL 为旧版实现。云端控制面与模型网关已纳入 `cloud/`，目前属于本机开发实现，尚未完成线上部署。
+项目采用 **云端每户单写权威（Cloudflare Durable Objects + 内置 SQLite）+ 无向量记忆引擎 + 云端 BYOK** 架构，面向更多情侣开箱即用。旧版 R9.8 双 Mac 局域网宿主与 PostgreSQL 后端已退役，源码仍可从 Git 历史追溯，主线不再保留旧宿主。见[主线统一决定](docs/决策/2026-12-07-main统一云端架构.md)。
 
-截至 2026-12-02，个人可见性隔离、三路桥接、可选连接器及云端形态已完成代码实现与相应本机验证。最新定位与隐私规则以 [11 月 30 日决策](docs/决策/2026-11-30-双人PersonalAgent与可控互通.md) 为准；实体双 Mac / 双 iPhone 联调、正式签名与公证、新增桥接与连接器的真实模型评测、线上容器部署与 APNs 现场验收仍待完成。这里是开发仓库，不是已发布的正式安装包。
+## 主要功能
 
-## 主要能力
+- **3D 小院**：团子会散步、喝水、休息和玩耍，院子随时段与天气变化；权威意图由云端家庭实例懒推进并经 WebSocket 实时同步给在线双端。
+- **三空间聊天与无向量记忆**：保留“我们仨”群聊、各自与团子的单聊（界面互不可见对方单聊，团子共享家庭大脑并署名转告）及按条授权日记；记忆采用三层无向量引擎（L1 三空间隔离画像卡 + L2 预分词中文 FTS5 BM25 与双主语绑定 + L3 按需考古工具），支持改错、撤回即失效与回避话题硬拦截。
+- **异步陪伴与离线推送**：支持约定、异步托付（可补充续跑）、署名转告与每日猫日记，经 Cloudflare Workflows 与单 Alarm 时间轮编排，所有输出统一经 DO 复核发布并按需触发 APNs。
+- **BYOK 家庭共享**：支持 DeepSeek / OpenRouter / OpenAI / Gemini / 自定义兼容接口预设、单 Key 自动映射 Smart/Fast 双档、AES-256-GCM 信封加密、连通探针与 30 天透明用量账单。
+- **关系生命周期**：单人注册即可建院，6 位邀请码随时组队；退院支持个人数据导出，随后由 DO 单事务硬删离开方私有单聊、日记、私有记忆与密钥。
 
-- **个人 Agent**：流式聊天、长期记忆与异步托付；Router 统一回应，Worker 处理具体事项。受阻事项可补充后继续，记忆可查看、更正和撤回。
-- **双人协作**：新版单聊界面默认“仅自己”，可主动切换“可互通”。私密内容在同步与模型上下文两层隔离；已共享内容可撤回。
-- **主动沟通**：获准互通的内容再由桥接路由分为群聊协商、脱敏私聊或静默沉淀，受规则复核、口头禁令与频控约束。
-- **可选连接器**：日历、结构化邮箱及 Notion / 飞书 / MCP 接入框架，全部默认关闭；私密原文、脱敏状态与共享事实分层处理。外部服务实连与效果边界见[实施方案](docs/方案/双人PersonalAgent与可控互通架构-方案-2026-11-30.md)。
-- **3D 小院与日常陪伴**：团子有自己的活动、作息和情绪；院子、聊天、日记与约定共同承接日常互动，不设置打卡、等级或喂养任务。
+院子是 App 首页，聊天、日记和“我的”从场景进入。产品围绕陪伴展开，不设置打卡、等级或喂养任务。
 
 ## 技术栈与架构
 
 | 部分 | 技术 |
 | --- | --- |
-| iOS 客户端 | Swift、SwiftUI、WKWebView，最低 iOS 17 |
-| macOS 电脑端 | SwiftPM、SwiftUI 菜单栏宿主与小院/聊天窗口、WKWebView，最低 macOS 14，Apple Silicon |
-| 3D 世界与展示页 | TypeScript、Three.js、Vite |
-| 共享版宿主 | Bun、TypeScript、Hono、自研模型客户端与 Agent 循环 |
-| 数据与后台执行 | SQLite WAL、Drizzle ORM、持久作业队列 |
-| 设备与宿主通信 | API v2、SSE、两台 Mac 间的 mTLS 复制与行为投递 |
-| 模型与资源 | 本机 OpenAI 兼容模型（Ollama 等）/ 自带 key 的 DeepSeek / mock、Blender 3D 资源 |
+| 云端核心引擎（`packages/core/`） | 纯 TypeScript、同步 `SqlDriver`、SQLite + 预分词 FTS5、Zod、自研流式 Agent 循环与 Bun Eval |
+| Cloudflare 边缘服务（`apps/edge/`） | Cloudflare Workers、Hono、Durable Objects (SQLite + WS Hibernation + Alarm)、Workflows、Global D1、R2、APNs |
+| 跨端共享 Swift 核心（`packages/cattt-core-swift/`） | Swift 5.9+（iOS 17+ / macOS 14+）、零第三方依赖、Keychain + Single-Flight Refresh、SQLite WAL、离线发件箱与 WS 续接 |
+| iOS / macOS 客户端（`ios/`、`desktop/macos/`） | SwiftUI 原生轻客户端 + WKWebView 内嵌 Three.js 3D 小院 |
+| 3D 世界与展示页（`web/`） | TypeScript、Three.js、Vite、Blender 3D 资源 |
 
-SwiftUI 承载原生页面，WKWebView 渲染小院，首页与聊天共享同一个世界。共享版每台 Mac 运行一个 Bun 宿主；手机访问所配对宿主，两台宿主分别持久化数据，仅授权共享的内容进入跨机复制，私密内容保留在所属宿主。组件职责、复制与行为通道见[共享版架构地图](docs/参考/共享版架构地图.md)。
-
-下方旧版开发流程仍使用 `server/` 的 Node.js API/worker 两进程、PostgreSQL、pg-boss 与 LISTEN/NOTIFY。Agent 的事项与执行分离设计参考了 [DeepSeek Super-agent](https://github.com/deepseek-ai/dsh-superagent-prototype)，实现按 Cattt 的个人事务与双人协作场景组织。
+完整架构设计见 [目标架构方案](docs/方案/云端Actor与无向量记忆目标架构-方案-2026-12-02.md) 与 [架构决策](docs/决策/2026-12-02-云端Actor架构与无向量记忆重构.md)。
 
 ## 快速开始
 
-以下命令从仓库根目录执行，标有 `cd server` 的代码块除外。
-
 ### 环境要求
 
-- Bun 版本以 `host/.bun-version` 为准（当前 1.4.5）；Node.js 22.12+、pnpm 11 用于网页与旧版服务。
-- 构建 iOS：macOS、Xcode、Python 3。
-- 当前宿主使用 SQLite，无需 PostgreSQL；仅旧版 `server/` 开发需要 PostgreSQL。
+- Node.js 22+、pnpm 11、Bun（见 `packages/core/.bun-version`）。
+- 构建 iOS / macOS：macOS 14+、Xcode / Swift 5.9+、Python 3。
 - 修改 3D 源资源时需要 Blender，运行现有资源不需要。
 
-### 构建当前 macOS 宿主
-
-在 Apple Silicon Mac 上安装上述工具后：
+### 常用检查与开发命令
 
 ```bash
-pnpm --dir web install --frozen-lockfile
-bash desktop/macos/scripts/build-bun-app.sh
-open desktop/macos/build/CatttBunHost.app
-```
-
-构建脚本安装宿主依赖并打包网页与 Bun 程序。生成的是临时签名的开发应用；共享设置以八位 Mac 匹配码完成局域网配对。配置模型、独立试用、备份恢复与待验项见 [macOS 说明](desktop/macos/README.md#bun-成品与共享小院)。
-
-### 运行 iOS App
-
-安装依赖后打开 Xcode 工程；每次构建会自动打包内嵌小院：
-
-```bash
-open ios/Maomao.xcodeproj
-```
-
-在 Xcode 中选择 `Maomao` scheme 和 iPhone 模拟器运行。真机运行需配置自己的签名团队。新机器若缺少 Metal 工具链，执行 `xcodebuild -downloadComponent MetalToolchain`。
-
-App 默认使用本地模拟，可先体验小院和界面。连接当前宿主时使用 API v2 配对流程，详见 [iOS 接入说明](ios/README.md#api-v2-聊天r8-首段)；下方开发 token 流程仅适用于旧版后端。
-
-### 运行旧版本机后端
-
-旧版 macOS 应用曾随附 Node 22 与 PostgreSQL 17，服务端不需要 Redis。共享版试用、构建与备份恢复见 [macOS 客户端与宿主说明](desktop/macos/README.md)。
-
-以下为不使用宿主的源码开发流程，保留的 `server/docker-compose.yml` 只用于开发数据库：
-
-启动 Docker；macOS 使用 Colima 时先执行 `colima start`。首次配置：
-
-```bash
-cd server
-pnpm install --frozen-lockfile
-cp .env.example .env
-docker compose up -d --wait
-pnpm db:migrate
-MODEL_PROVIDER=mock pnpm create-dev-user dev
-MODEL_PROVIDER=mock pnpm dev
-```
-
-已有 `.env` 时保留原文件。`create-dev-user` 会创建开发账号并输出一次 token，`pnpm dev` 同时启动 API 和 worker；API 默认地址为 `http://localhost:8787`。iOS 模拟器可直接连接此地址。
-
-上面的命令使用固定回复的 mock 模型，无需模型密钥。连接真实模型时，默认用本机的 OpenAI 兼容服务，例如 Ollama（`ollama pull qwen3:8b`），在 `server/.env` 中设置：
-
-```dotenv
-MODEL_PROVIDER=openai-compatible
-OPENAI_COMPAT_BASE_URL=http://127.0.0.1:11434/v1
-OPENAI_COMPAT_MODEL=qwen3:8b
-MODEL_LOCAL_CONCURRENCY=1
-MODEL_CLOUD_CONCURRENCY=0
-MODEL_MOCK_CONCURRENCY=0
-```
-
-API 与 worker 通过 PostgreSQL 共用模型并发准入。同一 `OPENAI_COMPAT_BASE_URL` 的槽位共用 `MODEL_LOCAL_CONCURRENCY`（默认 1）；DeepSeek 与 mock 分别用 `MODEL_CLOUD_CONCURRENCY`、`MODEL_MOCK_CONCURRENCY`（默认 0，关闭准入且不访问准入表）。空位优先给聊天、同步记忆检索和本轮明确记忆保存；不抢占正在生成的后台调用。
-
-也可以改用自带 key 的 DeepSeek（`MODEL_PROVIDER=deepseek`、`MAOMAO_DEEPSEEK_API_KEY=你的密钥`），或只给某个槽位换来源（如 `WORKER_PROVIDER=deepseek`）。`pnpm check:model` 检查连通，然后用 `pnpm dev` 启动。模型、数据库、身份与推送配置见 [server/.env.example](server/.env.example)，更多后端说明见 [server/README.md](server/README.md)。
-
-#### 聊天走 DeepSeek、记忆走本机模型
-
-在上面的本机配置基础上，设置 `CHAT_PROVIDER=deepseek`、`ROUTER_PROVIDER=deepseek`、`WORKER_PROVIDER=deepseek` 和 `MAOMAO_DEEPSEEK_API_KEY`，保留 `MODEL_PROVIDER=openai-compatible` 与 `OPENAI_COMPAT_MODEL`，不设置 `EXTRACT_PROVIDER`。聊天、路由和托付执行使用 DeepSeek；记忆提取、边界概括、召回扩词、日记读取与猫日记生成使用本机模型。每日猫日记的事件筛选仍属于 router 槽位。完整注释预设见 [server/.env.example](server/.env.example)。
-
-`pnpm --dir server check:model` 会检查所有槽位用到的来源、模型与思考模式（相同组合只检查一次）。`model:setup` 更新本机模型时保留各槽位的 `*_PROVIDER` 与 `*_MODEL` 覆盖；已有覆盖请自行核对。此配置不代表记忆或日记绝不出本机：经许可选入聊天或托付上下文的内容仍可能发往 DeepSeek。
-
-### 运行网页展示页
-
-```bash
-pnpm --dir web dev
-```
-
-打开 `http://localhost:5173` 查看小院，`/tuanzi.html` 为团子调试页。网页用于 3D 展示，不提供完整 App 的聊天和日记功能。
-
-## 测试与构建
-
-在 macOS 开发环境运行仓库检查：
-
-```bash
+# 本机能跑的全部检查（仓库规范 + 跨端规则 + iOS 逻辑 + 网页 + core + edge workerd + Swift）
 sh tools/check_all.sh
+
+# 云端核心引擎（类型检查 + 单测 + 5 项离线红线 Eval）
+(cd packages/core && bun install --frozen-lockfile && bun run typecheck && bun test && bun run eval)
+
+# Cloudflare 边缘服务（类型检查 + 本地真实 workerd 集成测试）
+pnpm --dir apps/edge install --no-frozen-lockfile && pnpm --dir apps/edge typecheck && pnpm --dir apps/edge test
+
+# 跨端共享 Swift 核心与 macOS 轻客户端
+swift test --package-path packages/cattt-core-swift
+swift test --package-path desktop/macos
+CATTT_CLOUD_URL=http://127.0.0.1:8787 swift run --package-path desktop/macos CatttCloudApp
+
+# 3D 小院展示页
+pnpm --dir web install --frozen-lockfile && pnpm --dir web dev
 ```
 
-包括仓库规范、跨端规则、iOS 逻辑测试、网页测试和前后端类型检查。后端集成测试另需一套已迁移的独立测试数据库，配置 `DATABASE_URL` 后执行：
+Cloudflare 生产资源创建、D1 迁移、Secrets 注入与真实模型 `--mode live` 评测见 [apps/edge/README.md](apps/edge/README.md)。
 
-```bash
-MODEL_PROVIDER=mock pnpm --dir server test --maxWorkers=1
-```
-
-常用的单项命令：
-
-```bash
-pnpm --dir web typecheck
-pnpm --dir web test:app
-pnpm --dir web build
-pnpm --dir server typecheck
-(cd host && bun run typecheck && bun test)
-# 自有评测（Bun 宿主，离线套件）
-(cd host && bun run eval run --suite all --mode scripted)
-```
-
-`bun run eval` 也支持真实模型、可选语义裁判和运行对比，见 [评测说明](host/eval/README.md)。
-
-iOS 增删源文件后，在 `ios/` 目录运行 `python3 generate_project.py` 更新工程；小院网页由 Xcode 构建阶段自动打包。版本号、跳过网页构建与归档命令见 [iOS 构建说明](ios/README.md#release-与-testflight-归档准备)。
+iOS 增删源文件后，在 `ios/` 目录运行 `python3 generate_project.py` 更新工程；小院网页由 Xcode 构建阶段自动打包。
 
 ## 目录结构
 
 ```text
 .
-├── ios/          SwiftUI App 与 Xcode 工程生成脚本
-├── web/          3D 小院、团子运行时与网页展示页
-├── host/         当前 Bun + SQLite 宿主、Agent、隐私隔离与自有评测
-├── cloud/        云端控制面、模型网关与推送中继的开发实现
-├── server/       旧版 Node.js / PostgreSQL 后端与迁移
-├── desktop/macos/ macOS 菜单栏宿主、应用打包与备份恢复
-├── assets/       3D 模型、美术源文件与资源工具
-├── docs/         产品文档、架构决策与开发约定
-├── outputs/      资源交付与验收记录
-├── tools/        仓库检查与验证脚本
-└── .githooks/    提交前检查
+├── packages/
+│   ├── core/              零平台依赖云端核心引擎、无向量记忆、Agent 循环与 Eval
+│   └── cattt-core-swift/  iOS / macOS 共享 Swift 客户端核心库
+├── apps/
+│   └── edge/              Cloudflare Workers、D1、HouseholdDO、Workflows 与 APNs
+├── ios/                   iOS SwiftUI App、CloudV3Bridge 与 Xcode 工程生成脚本
+├── desktop/macos/         macOS 云端轻客户端（CatttCloud / CatttCloudApp）
+├── web/                   3D 小院、团子运行时与网页展示页
+├── assets/                3D 模型、美术源文件与资源工具
+├── docs/                  产品文档、架构决策、目标方案与工作约定
+├── outputs/               资源交付与历史验收记录
+├── tools/                 仓库检查、跨端一致性与验证脚本
+└── .githooks/             提交前检查
 ```
 
 ## 文档与开发约定
 
-- [文档索引](docs/README.md)：当前决策、实施记录和验收证据。
+- [文档索引](docs/README.md)：当前决策、目标方案与历史验收证据。
 - [产品文档](docs/产品/)：产品需求、页面清单和猫的个性设计。
-- [iOS 开发说明](ios/README.md)、[当前宿主](host/README.md)、[旧版后端](server/README.md)、[macOS 宿主说明](desktop/macos/README.md)。
+- [边缘部署说明](apps/edge/README.md)、[iOS 开发说明](ios/README.md)、[macOS 轻客户端说明](desktop/macos/README.md)。
 - [小院资源](assets/yard-3d/README.md)、[团子资源](assets/tuanzi-3d/README.md)：模型与资源的生成方式。
 - [工作约定](docs/工作约定.md)、[AGENTS.md](AGENTS.md)：开发、资源验收和提交规则。
 
-仓库是项目事实的唯一来源，历史交付与性能数据保留在对应文档中。开发使用独立 worktree，保持 main 干净；世界层以 3D 为准，旧 Swift 2D 层与逐帧素材已冻结。
+仓库是项目事实的唯一来源。开发使用独立 worktree，保持 main 干净；世界层以 3D 为准，旧 Swift 2D 层与逐帧素材已冻结。

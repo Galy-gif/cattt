@@ -33,35 +33,6 @@ enum V2 {
         let memberId: String?
         enum CodingKeys: String, CodingKey { case kind; case memberId = "member_id" }
     }
-    enum Visibility: String, Codable, Equatable {
-        case `private`
-        case shared
-        var label: String { self == .shared ? "可互通" : "仅自己" }
-        var symbol: String { self == .shared ? "person.2" : "lock" }
-    }
-    struct VisibilityPreference: Codable, Equatable {
-        let defaultDirectVisibility: Visibility
-        let revision: Int
-        let updatedAt: Int64
-        enum CodingKeys: String, CodingKey {
-            case defaultDirectVisibility = "default_direct_visibility"
-            case revision
-            case updatedAt = "updated_at"
-        }
-    }
-    struct BridgeProposal: Codable, Equatable, Identifiable {
-        let id: String
-        let sourceMessageId: String
-        let route: String
-        let category: String
-        let state: String
-        let draftSummary: String
-        enum CodingKeys: String, CodingKey {
-            case id, route, category, state
-            case sourceMessageId = "source_message_id"
-            case draftSummary = "draft_summary"
-        }
-    }
     struct Message: Codable, Equatable, Identifiable {
         let id: String
         let conversationId: String
@@ -74,10 +45,9 @@ enum V2 {
         let clientMessageId: String?
         let replyToMessageId: String?
         let turnId: String?
-        var visibility: Visibility? = nil
         let createdAt: Int64
         enum CodingKeys: String, CodingKey {
-            case id, cursor, revision, author, text, modality, status, visibility
+            case id, cursor, revision, author, text, modality, status
             case conversationId = "conversation_id", clientMessageId = "client_message_id"
             case replyToMessageId = "reply_to_message_id", turnId = "turn_id", createdAt = "created_at"
         }
@@ -150,125 +120,6 @@ enum V2 {
         case pending(PendingSend)
         case accepted(Sent)
         case rejected(String)
-    }
-    enum ConnectorVisibilityMode: String, Codable, CaseIterable, Identifiable {
-        case `private`
-        case sharedRedacted = "shared_redacted"
-        case sharedFacts = "shared_facts"
-
-        var id: String { rawValue }
-        var label: String {
-            switch self {
-            case .private: return "仅自己"
-            case .sharedRedacted: return "脱敏互通"
-            case .sharedFacts: return "共享生活事实"
-            }
-        }
-    }
-    struct ConnectorCatalogItem: Codable, Identifiable, Equatable {
-        let kind: String
-        let title: String
-        let description: String
-        let stage: String
-        let defaultVisibilityMode: ConnectorVisibilityMode
-        var id: String { kind }
-        enum CodingKeys: String, CodingKey {
-            case kind, title, description, stage
-            case defaultVisibilityMode = "default_visibility_mode"
-        }
-    }
-    struct ConnectorAccount: Codable, Identifiable, Equatable {
-        let id: String
-        let kind: String
-        let displayName: String
-        let visibilityMode: ConnectorVisibilityMode
-        let status: String
-        let lastError: String?
-        let lastSyncedAt: Int64?
-        enum CodingKeys: String, CodingKey {
-            case id, kind, status
-            case displayName = "display_name"
-            case visibilityMode = "visibility_mode"
-            case lastError = "last_error"
-            case lastSyncedAt = "last_synced_at"
-        }
-    }
-    struct ConnectorWriteProposal: Codable, Identifiable, Equatable {
-        let id: String
-        let accountId: String
-        let actionKind: String
-        let title: String
-        let startsAt: Int64
-        let endsAt: Int64
-        let notes: String
-        let externalEventId: String?
-        let status: String
-        enum CodingKeys: String, CodingKey {
-            case id, title, notes, status
-            case accountId = "account_id"
-            case actionKind = "action_kind"
-            case startsAt = "starts_at"
-            case endsAt = "ends_at"
-            case externalEventId = "external_event_id"
-        }
-    }
-    struct McpToolProposal: Codable, Identifiable, Equatable {
-        let id: String
-        let accountId: String
-        let toolName: String
-        let summary: String
-        let status: String
-        enum CodingKeys: String, CodingKey {
-            case id, summary, status
-            case accountId = "account_id"
-            case toolName = "tool_name"
-        }
-    }
-    struct ConnectorOverview: Codable, Equatable {
-        let catalog: [ConnectorCatalogItem]
-        let accounts: [ConnectorAccount]
-        let writeProposals: [ConnectorWriteProposal]
-        let mcpProposals: [McpToolProposal]?
-        enum CodingKeys: String, CodingKey {
-            case catalog, accounts
-            case writeProposals = "write_proposals"
-            case mcpProposals = "mcp_proposals"
-        }
-    }
-    struct Entitlements: Codable, Equatable {
-        let householdId: String
-        let tier: String
-        let status: String
-        let monthlyTokenLimit: Int64?
-        let monthlyTokensUsed: Int64
-        let remainingTokens: Int64?
-        let cloudEndpoint: String?
-        enum CodingKeys: String, CodingKey {
-            case tier, status
-            case householdId = "household_id"
-            case monthlyTokenLimit = "monthly_token_limit"
-            case monthlyTokensUsed = "monthly_tokens_used"
-            case remainingTokens = "remaining_tokens"
-            case cloudEndpoint = "cloud_endpoint"
-        }
-    }
-    struct ConnectorIngestItem: Encodable {
-        let externalId: String
-        let itemKind: String
-        let title: String
-        let bodyText: String
-        let startAt: Int64?
-        let endAt: Int64?
-        let metadata: [String: String]
-        let deleted: Bool
-        enum CodingKeys: String, CodingKey {
-            case title, metadata, deleted
-            case externalId = "external_id"
-            case itemKind = "item_kind"
-            case bodyText = "body_text"
-            case startAt = "start_at"
-            case endAt = "end_at"
-        }
     }
     enum APIError: Error, Equatable, LocalizedError {
         case unauthorized, notFound, idempotencyConflict, notPublisher, invalidRequest, pairingCodeInvalid

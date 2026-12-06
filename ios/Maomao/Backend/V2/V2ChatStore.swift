@@ -17,8 +17,6 @@ final class V2ChatStore: ObservableObject {
     @Published var failures: [String: String] = [:]
     /// Keep unsent text across navigation, scoped to this member's connection.
     @Published var drafts: [String: String] = [:]
-    @Published var directVisibility: V2.Visibility = .private
-    @Published var bridgeProposals: [V2.BridgeProposal] = []
     @Published var error: String?
     @Published var loading = false
     @Published var notificationConversationID: String?
@@ -110,12 +108,6 @@ final class V2ChatStore: ObservableObject {
             try checkActive()
             members = Dictionary(uniqueKeysWithValues: people.map { ($0.id, $0.displayName) })
             conversations = listed
-            if let pref = try? await selected.visibilityPreference() {
-                directVisibility = pref.defaultDirectVisibility
-            }
-            if let proposals = try? await selected.bridgeProposals() {
-                bridgeProposals = proposals
-            }
             for conversation in listed { await syncConversation(conversation.id) }
         } catch is CancellationError { }
         catch {
@@ -149,10 +141,6 @@ final class V2ChatStore: ObservableObject {
         do {
             let selected = try await connectedClient()
             try await refresh(id, client: selected)
-            if conversations.first(where: { $0.id == id })?.kind == .direct,
-               let proposals = try? await selected.bridgeProposals() {
-                bridgeProposals = proposals
-            }
             error = outbox.storageError == nil ? nil : "暂时无法读取本机待发送消息"
         } catch is CancellationError { return }
         catch {
@@ -179,10 +167,8 @@ final class V2ChatStore: ObservableObject {
     @discardableResult func send(_ text: String, conversation: String) async -> Bool {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard isActive, !text.isEmpty, text.utf16.count <= 4000 else { return false }
-        let kind = conversations.first(where: { $0.id == conversation })?.kind
-        let visibility: V2.Visibility? = kind == .direct ? directVisibility : nil
         do {
-            let entry = try outbox.enqueue(conversation: conversation, text: text, visibility: visibility)
+            let entry = try outbox.enqueue(conversation: conversation, text: text)
             pending = outbox.entries
             await transmit(entry)
             return true
@@ -192,44 +178,12 @@ final class V2ChatStore: ObservableObject {
         }
     }
 
-    func toggleDirectVisibility() {
-        directVisibility = directVisibility == .shared ? .private : .shared
-    }
-
-    func updateMessageVisibility(_ message: V2.Message, to visibility: V2.Visibility) async {
-        do {
-            let client = try await connectedClient()
-            let updated = try await client.setMessageVisibility(id: message.id, visibility: visibility)
-            guard isActive else { return }
-            if var list = messages[message.conversationId],
-               let index = list.firstIndex(where: { $0.id == message.id }) {
-                list[index] = updated
-                messages[message.conversationId] = list
-            }
-            if visibility == .private {
-                bridgeProposals.removeAll { $0.sourceMessageId == message.id }
-            }
-        } catch is CancellationError { }
-        catch { if isActive { self.error = error.localizedDescription } }
-    }
-
-    func respondBridgeProposal(_ proposal: V2.BridgeProposal, action: String) async {
-        do {
-            let client = try await connectedClient()
-            _ = try await client.respondBridgeProposal(id: proposal.id, action: action)
-            guard isActive else { return }
-            bridgeProposals.removeAll { $0.id == proposal.id }
-        } catch is CancellationError { }
-        catch { if isActive { self.error = error.localizedDescription } }
-    }
-
     func retry(_ entry: V2Outbox.Entry) async {
         guard isActive, let current = pending.first(where: { $0.id == entry.id }) else { return }
         if current.wasRejected {
             // The host records this key as terminal. A new send requires an explicit action.
             do {
-                let replacement = try outbox.enqueue(conversation: current.conversationID, text: current.text,
-                                                     visibility: current.visibility, replacing: current.id)
+                let replacement = try outbox.enqueue(conversation: current.conversationID, text: current.text, replacing: current.id)
                 failures[current.id] = nil
                 pending = outbox.entries
                 await transmit(replacement)
@@ -260,8 +214,7 @@ final class V2ChatStore: ObservableObject {
                     try outbox.update(current)
                     pending = outbox.entries
                 }
-                result = try await client.send(conversation: current.conversationID, key: current.id,
-                                               text: current.text, visibility: current.visibility)
+                result = try await client.send(conversation: current.conversationID, key: current.id, text: current.text)
             }
             // A successful response remains valuable even if the conversation view closed.
             guard isActive else { return }

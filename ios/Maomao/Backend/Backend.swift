@@ -1,3 +1,6 @@
+#if canImport(CatttCore)
+import CatttCore
+#endif
 import Foundation
 
 /// 聊天走哪儿：本地模拟，还是本机跑的后端（server/）。
@@ -9,6 +12,7 @@ struct BackendConfig: Equatable {
         case mock
         case local
         case paired
+        case cloudV3
     }
 
     var mode: Mode
@@ -19,11 +23,42 @@ struct BackendConfig: Equatable {
     var accountID: String? = nil
     var pairedHost: PairedHost? = nil
     var isRemote: Bool { mode != .mock }
+    var isCloudV3: Bool { mode == .cloudV3 }
+    /// 旧版单人局域网 v1 后端（仅保留本地调试/兼容，不应对 Cloud V3 暴露 v1 失效入口）。
+    var isLegacyRemote: Bool { mode == .local || mode == .paired }
+    /// 云端小院入口只在 DEBUG 开放：生产 Sign in with Apple 与邮箱验证尚未接入，Release 用户会走进只有测试登录的死路。
+    static var cloudV3EntryEnabled: Bool {
+        #if DEBUG
+        return true
+        #else
+        return false
+        #endif
+    }
     var storageIdentity: String {
         if let pairedHost, mode == .paired { return pairedHost.storageIdentity }
+        if mode == .cloudV3 {
+            return "cloudV3\n" + Self.canonicalCloudURL(baseURL) + "\n" + (accountID ?? "signed-out")
+        }
         return isRemote ? baseURL.absoluteString + "\n" + token : "local-only"
     }
     static let localURL = URL(string: "http://localhost:8787")!
+
+    private static func canonicalCloudURL(_ url: URL) -> String {
+        #if canImport(CatttCore)
+        return CloudEndpointKey.canonical(url)
+        #else
+        guard var c = URLComponents(url: url, resolvingAgainstBaseURL: true) else { return url.absoluteString }
+        let scheme = (c.scheme ?? "https").lowercased()
+        let host = (c.host ?? "localhost").lowercased()
+        var port = c.port
+        if (scheme == "http" && port == 80) || (scheme == "https" && port == 443) { port = nil }
+        var path = c.percentEncodedPath
+        while path.hasSuffix("/") && path.count > 1 { path.removeLast() }
+        if path == "/" { path = "" }
+        c.scheme = scheme; c.host = host; c.port = port; c.percentEncodedPath = path; c.query = nil; c.fragment = nil
+        return c.string ?? "\(scheme)://\(host)"
+        #endif
+    }
 
     static func load() -> BackendConfig {
         if let paired = PairVault.load() {
@@ -32,9 +67,9 @@ struct BackendConfig: Equatable {
         #if DEBUG
         let defaults = UserDefaults.standard
         let mode = Mode(rawValue: defaults.string(forKey: "backendMode") ?? "") ?? .mock
-        if mode == .local {
+        if mode == .local || mode == .cloudV3 {
             return BackendConfig(mode: mode, baseURL: defaults.string(forKey: "backendURL").flatMap(URL.init(string:)) ?? localURL,
-                                 token: defaults.string(forKey: "backendToken") ?? "")
+                                 token: mode == .cloudV3 ? "" : (defaults.string(forKey: "backendToken") ?? ""))
         }
         #endif
         return BackendConfig(mode: .mock, baseURL: localURL, token: "")
@@ -44,7 +79,9 @@ struct BackendConfig: Equatable {
         #if DEBUG
         let defaults = UserDefaults.standard
         defaults.set(mode.rawValue, forKey: "backendMode")
-        if CredentialPersistencePolicy.maySaveDeveloperToken(mode: mode.rawValue, accountID: accountID) {
+        if mode == .cloudV3 {
+            defaults.set(baseURL.absoluteString, forKey: "backendURL")
+        } else if CredentialPersistencePolicy.maySaveDeveloperToken(mode: mode.rawValue, accountID: accountID) {
             defaults.set(baseURL.absoluteString, forKey: "backendURL")
             defaults.set(token, forKey: "backendToken")
         }

@@ -146,6 +146,7 @@ def main():
     out("\t\t\tisa = PBXFrameworksBuildPhase;")
     out("\t\t\tbuildActionMask = 2147483647;")
     out("\t\t\tfiles = (")
+    out("%s," % oid("linkCatttCore"))
     out("\t\t\t);")
     out("\t\t\trunOnlyForDeploymentPostprocessing = 0;")
     out("\t\t};")
@@ -203,6 +204,7 @@ def main():
     out('%s = {isa = PBXNativeTarget; name = MaomaoV2Tests; productName = MaomaoV2Tests; productReference = %s; productType = "com.apple.product-type.bundle.unit-test"; buildConfigurationList = %s; buildPhases = (%s,); dependencies = (%s,); };' % (oid("testTarget"), oid("testProduct"), oid("testConfigs"), oid("testSources"), oid("testDependency")))
     out("\t\t%s /* %s */ = {" % (oid("target"), PROJECT))
     out("\t\t\tisa = PBXNativeTarget;")
+    out("packageProductDependencies = (%s,);" % oid("productCatttCore"))
     out("\t\t\tbuildConfigurationList = %s /* Build configuration list for PBXNativeTarget \"%s\" */;"
         % (oid("targetConfigList"), PROJECT))
     out("\t\t\tbuildPhases = (")
@@ -222,11 +224,16 @@ def main():
     out("\t\t};")
     out("/* End PBXNativeTarget section */")
 
+    out('%s = {isa = XCLocalSwiftPackageReference; relativePath = "../packages/cattt-core-swift"; };' % oid("localCatttCore"))
+    out('%s = {isa = XCSwiftPackageProductDependency; package = %s; productName = CatttCore; };' % (oid("productCatttCore"), oid("localCatttCore")))
+    out('%s = {isa = PBXBuildFile; productRef = %s; };' % (oid("linkCatttCore"), oid("productCatttCore")))
+
     # ---- PBXProject
     out("")
     out("/* Begin PBXProject section */")
     out("\t\t%s /* Project object */ = {" % oid("project"))
     out("\t\t\tisa = PBXProject;")
+    out("packageReferences = (%s,);" % oid("localCatttCore"))
     out("\t\t\tattributes = {")
     out("\t\t\t\tBuildIndependentTargetsInParallel = 1;")
     out("\t\t\t\tLastSwiftUpdateCheck = 1600;")
@@ -421,7 +428,6 @@ def main():
             "ITSAppUsesNonExemptEncryption": False,
             "CFBundleURLTypes": [{"CFBundleURLName": "com.maomao.pair", "CFBundleURLSchemes": ["maomao"]}],
             "NSLocalNetworkUsageDescription": "连接家里电脑上的团子，在同一个局域网里聊天和同步日记。",
-            "NSCalendarsFullAccessUsageDescription": "仅在你主动开启系统日历连接后读取白名单日程与写入确认后的共同安排。",
             "NSAppTransportSecurity": {"NSAllowsLocalNetworking": True},
         }, handle)
     os.makedirs(project_dir, exist_ok=True)
